@@ -11,6 +11,8 @@ interface CouponIssuer {
 
 enum class IssueStrategy(val description: String) {
     A0_NO_SYNC("동기화 없음: 읽고 → 검사 → 증가"),
+    A1_PESSIMISTIC_LOCK("비관적 락: SELECT ... FOR UPDATE로 쿠폰 행을 먼저 잠근다"),
+    A2_CONDITIONAL_UPDATE("조건부 UPDATE: 수량 검사와 증가를 UPDATE 한 문장으로"),
 }
 
 /** 12/13에 sealed class(성공·매진·이미 발급)로 바꿀 예정이라 지금은 최소 형태로 둔다. */
