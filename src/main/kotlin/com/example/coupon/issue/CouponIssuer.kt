@@ -1,0 +1,21 @@
+package com.example.coupon.issue
+
+/**
+ * 선착순 쿠폰 발급 방식의 공통 계약. 방식마다 구현체를 하나씩 두고 같은 정합성 테스트로 비교한다.
+ */
+interface CouponIssuer {
+    val strategy: IssueStrategy
+
+    fun issue(couponId: Long, userId: Long): IssueResult
+}
+
+enum class IssueStrategy(val description: String) {
+    A0_NO_SYNC("동기화 없음: 읽고 → 검사 → 증가"),
+}
+
+/** 12/13에 sealed class(성공·매진·이미 발급)로 바꿀 예정이라 지금은 최소 형태로 둔다. */
+enum class IssueResult {
+    ISSUED,
+    SOLD_OUT,
+    ALREADY_ISSUED,
+}

@@ -30,4 +30,12 @@ class Coupon(
     init {
         require(totalQuantity > 0) { "totalQuantity는 1 이상이어야 한다: $totalQuantity" }
     }
+
+    fun isSoldOut(): Boolean = issuedCount >= totalQuantity
+
+    /** 메모리의 값만 바꾼다. 동시성 보장은 호출하는 발급 방식의 책임이다. */
+    fun increaseIssuedCount() {
+        check(!isSoldOut()) { "매진된 쿠폰의 발급 수를 늘릴 수 없다: id=$id" }
+        issuedCount++
+    }
 }
