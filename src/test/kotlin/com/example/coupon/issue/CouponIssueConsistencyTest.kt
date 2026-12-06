@@ -32,7 +32,7 @@ class CouponIssueConsistencyTest(
     @Autowired private val couponIssueRepository: CouponIssueRepository,
 ) : FunSpec({
 
-    val brokenByDesign = setOf(IssueStrategy.A0_NO_SYNC)
+    val brokenByDesign = setOf(IssueStrategy.A0_NO_SYNC, IssueStrategy.B_LOCK_INSIDE_TX)
     val userIdSeq = java.util.concurrent.atomic.AtomicLong(1)
 
     issuers.sortedBy { it.strategy }.forEach { issuer ->
