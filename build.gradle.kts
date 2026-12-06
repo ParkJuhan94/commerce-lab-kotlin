@@ -26,6 +26,8 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("tools.jackson.module:jackson-module-kotlin")
+    // B: 분산락. 4.8.0은 Boot 4.1(DataRedisConnectionDetails)용 자동 구성을 포함한다
+    implementation("org.redisson:redisson-spring-boot-starter:4.8.0")
     runtimeOnly("com.mysql:mysql-connector-j")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")

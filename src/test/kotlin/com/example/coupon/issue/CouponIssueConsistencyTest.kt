@@ -1,6 +1,7 @@
 package com.example.coupon.issue
 
 import com.example.coupon.MySqlTestcontainersConfig
+import com.example.coupon.RedisTestcontainersConfig
 import com.example.coupon.domain.Coupon
 import com.example.coupon.domain.CouponIssueRepository
 import com.example.coupon.domain.CouponRepository
@@ -24,7 +25,7 @@ import org.springframework.data.repository.findByIdOrNull
  */
 @ApplyExtension(SpringExtension::class)
 @SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop"])
-@Import(MySqlTestcontainersConfig::class)
+@Import(MySqlTestcontainersConfig::class, RedisTestcontainersConfig::class)
 class CouponIssueConsistencyTest(
     @Autowired private val issuers: List<CouponIssuer>,
     @Autowired private val couponRepository: CouponRepository,
