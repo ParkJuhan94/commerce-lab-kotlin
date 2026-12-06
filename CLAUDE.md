@@ -28,3 +28,16 @@
 **다음 작업**
 - C(Redis 원자 연산, Lua): DB 저장 실패 주입 시 Redis 수량 보상
 - 미확인: B가 A1·A2보다 2~3배 느린 구간별 원인, A0 데드락 원인(`SHOW ENGINE INNODB STATUS`)
+
+### 2026-12-07 - C(Redis Lua 원자 연산) 추가
+**변경 사항**
+- PR #3(B) 로컬 재검증 후 머지, C 브랜치에서 Lua 발급 + DB 저장 실패 시 Redis 보상 구현 (근거·수치는 README "결과"·"C Redis 자료구조"·"C 보상")
+
+**결정 사항**
+- Redis는 발급 사용자 Set 하나 + SCARD(재고 카운터 없음), 총수량은 ARGV로 넘기고 앱 메모리에 캐시
+- Lua 실행은 `StringRedisTemplate` + `RedisScript`(의존성 추가 없음), 실패 주입은 `CouponIssueWriter` 인터페이스 + 테스트에서 직접 만든 C 인스턴스
+- 보상 테스트는 "100장 다 채움"이 아니라 "Redis·발급 행·issued_count·ISSUED 수 일치"를 단언(돌려받은 자리가 다시 팔리는지는 타이밍 의존, 실측 99 회차 있음)
+
+**다음 작업**
+- C PR 머지 → 12/13 컨트롤러·sealed class 결과 타입
+- 미확인: C·B 속도 차이의 구간별 원인, A0 데드락 원인(`SHOW ENGINE INNODB STATUS`)
