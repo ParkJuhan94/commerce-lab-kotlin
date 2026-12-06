@@ -1,6 +1,7 @@
 package com.example.coupon.issue
 
 import com.example.coupon.MySqlTestcontainersConfig
+import com.example.coupon.RedisTestcontainersConfig
 import com.example.coupon.domain.Coupon
 import com.example.coupon.domain.CouponIssueRepository
 import com.example.coupon.domain.CouponRepository
@@ -24,14 +25,14 @@ import org.springframework.data.repository.findByIdOrNull
  */
 @ApplyExtension(SpringExtension::class)
 @SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop"])
-@Import(MySqlTestcontainersConfig::class)
+@Import(MySqlTestcontainersConfig::class, RedisTestcontainersConfig::class)
 class CouponIssueConsistencyTest(
     @Autowired private val issuers: List<CouponIssuer>,
     @Autowired private val couponRepository: CouponRepository,
     @Autowired private val couponIssueRepository: CouponIssueRepository,
 ) : FunSpec({
 
-    val brokenByDesign = setOf(IssueStrategy.A0_NO_SYNC)
+    val brokenByDesign = setOf(IssueStrategy.A0_NO_SYNC, IssueStrategy.B_LOCK_INSIDE_TX)
     val userIdSeq = java.util.concurrent.atomic.AtomicLong(1)
 
     issuers.sortedBy { it.strategy }.forEach { issuer ->

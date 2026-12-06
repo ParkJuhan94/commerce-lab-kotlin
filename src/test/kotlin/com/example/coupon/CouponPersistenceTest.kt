@@ -18,7 +18,7 @@ import org.springframework.dao.DataIntegrityViolationException
 // 생성자 주입은 스펙 인스턴스를 만들기 전에 Spring 컨텍스트가 필요해서, 클래스 수준으로 확장을 등록한다
 @ApplyExtension(SpringExtension::class)
 @SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop"])
-@Import(MySqlTestcontainersConfig::class)
+@Import(MySqlTestcontainersConfig::class, RedisTestcontainersConfig::class)
 class CouponPersistenceTest(
     @Autowired private val couponRepository: CouponRepository,
     @Autowired private val couponIssueRepository: CouponIssueRepository,

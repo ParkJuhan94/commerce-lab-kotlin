@@ -17,3 +17,14 @@
 **다음 작업**
 - PR #2 머지 → B(Redisson 분산락): Boot 4 호환 확인
 - 미확인: A0 데드락 원인(`SHOW ENGINE INNODB STATUS`), A1·A2 속도 비교
+
+### 2026-12-07 - B(Redisson 분산락) 추가
+**변경 사항**
+- PR #3: B 정순서 + 트랜잭션 안에서 락을 잡는 잘못된 순서(`B_LOCK_INSIDE_TX`) (근거·수치는 README "결과"·"B 잘못된 순서")
+
+**결정 사항**
+- `redisson-spring-boot-starter` 4.8.0(Boot 4.1 대응), leaseTime 3초 고정(워치독 미사용, 만료는 unlock 전 감지), 잘못된 순서는 운영 코드의 전략으로 두고 brokenByDesign 단언
+
+**다음 작업**
+- C(Redis 원자 연산, Lua): DB 저장 실패 주입 시 Redis 수량 보상
+- 미확인: B가 A1·A2보다 2~3배 느린 구간별 원인, A0 데드락 원인(`SHOW ENGINE INNODB STATUS`)
