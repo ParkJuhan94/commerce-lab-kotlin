@@ -1,0 +1,5 @@
+spring:
+  application:
+    name: coupon-issue-kotlin
+  jpa:
+    open-in-view: false

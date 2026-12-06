@@ -1,0 +1,62 @@
+plugins {
+    kotlin("jvm") version "2.3.21"
+    // @Component·@Transactional 대상 클래스를 open으로 만든다(Kotlin 기본 final이면 Spring 프록시 불가)
+    kotlin("plugin.spring") version "2.3.21"
+    // JPA가 요구하는 인자 없는 생성자를 @Entity·@MappedSuperclass·@Embeddable에 합성한다
+    kotlin("plugin.jpa") version "2.3.21"
+    id("org.springframework.boot") version "4.1.3"
+    id("io.spring.dependency-management") version "1.1.7"
+}
+
+group = "com.example"
+version = "0.0.1-SNAPSHOT"
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation("org.springframework.boot:spring-boot-starter-webmvc")
+    implementation("org.springframework.boot:spring-boot-starter-data-jpa")
+    implementation("org.jetbrains.kotlin:kotlin-reflect")
+    implementation("tools.jackson.module:jackson-module-kotlin")
+    runtimeOnly("com.mysql:mysql-connector-j")
+
+    testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation("org.springframework.boot:spring-boot-testcontainers")
+    testImplementation("org.testcontainers:testcontainers-junit-jupiter")
+    testImplementation("org.testcontainers:testcontainers-mysql")
+    testImplementation("io.kotest:kotest-runner-junit5:6.0.0")
+    testImplementation("io.kotest:kotest-assertions-core:6.0.0")
+    testImplementation("io.kotest:kotest-extensions-spring:6.0.0")
+    testImplementation("io.mockk:mockk:1.14.5")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+kotlin {
+    compilerOptions {
+        // null 안전성을 Spring 애너테이션(@Nullable 등)까지 엄격하게 적용한다
+        freeCompilerArgs.addAll(
+            "-Xjsr305=strict",
+            // 생성자 프로퍼티의 @Autowired·@Column 등을 파라미터+필드 양쪽에 적용한다(Kotlin 2.4 기본값 예고, KT-73255)
+            "-Xannotation-default-target=param-property",
+        )
+    }
+}
+
+// 엔티티는 일반 class로 두고(data class 금지) 프록시·지연 로딩이 필요한 어노테이션만 open 처리한다
+allOpen {
+    annotation("jakarta.persistence.Entity")
+    annotation("jakarta.persistence.MappedSuperclass")
+    annotation("jakarta.persistence.Embeddable")
+}
+
+tasks.withType<Test> {
+    useJUnitPlatform()
+}
