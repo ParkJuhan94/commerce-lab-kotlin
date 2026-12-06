@@ -6,4 +6,6 @@ interface CouponRepository : JpaRepository<Coupon, Long>
 
 interface CouponIssueRepository : JpaRepository<CouponIssue, Long> {
     fun countByCouponId(couponId: Long): Long
+
+    fun existsByCouponIdAndUserId(couponId: Long, userId: Long): Boolean
 }
