@@ -51,5 +51,6 @@
 - 테스트는 `@WebMvcTest` + MockK 빈(springmockk 미사용)과 `@SpringBootTest` 통합 둘 다. Boot 4는 `spring-boot-starter-webmvc-test` 필요
 
 **다음 작업**
+- PR #5 머지(사용자 판단) → 12/14 예비일
 - 12/14 예비일: 포트폴리오 원재료 갱신, 지마켓 "선착순 쿠폰 10만 장" 답을 실측으로
 - 미확인: C·B 속도 차이 구간별 원인, A0 데드락 원인(`SHOW ENGINE INNODB STATUS`), Redis 장애 시 동작(비교표는 설계 분석)
