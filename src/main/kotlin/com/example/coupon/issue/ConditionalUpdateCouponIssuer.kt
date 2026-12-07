@@ -30,19 +30,19 @@ class ConditionalUpdateCouponIssuer(
             transactionTemplate.execute { issueInTransaction(couponId, userId) }!!
         } catch (e: DataIntegrityViolationException) {
             // 같은 사용자의 동시 요청이 exists 확인을 함께 통과한 경우. 롤백으로 증가분도 취소된다
-            IssueResult.ALREADY_ISSUED
+            IssueResult.AlreadyIssued
         }
 
     private fun issueInTransaction(couponId: Long, userId: Long): IssueResult {
-        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.ALREADY_ISSUED
+        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.AlreadyIssued
 
         if (couponRepository.increaseIssuedCountIfAvailable(couponId) == 0) {
-            require(couponRepository.existsById(couponId)) { "쿠폰이 없다: $couponId" }
-            return IssueResult.SOLD_OUT
+            // 영향 행 0은 매진과 쿠폰 없음을 구분하지 못한다. 실패한 경우에만 한 번 더 확인한다
+            return if (couponRepository.existsById(couponId)) IssueResult.SoldOut else IssueResult.CouponNotFound
         }
 
         // 쿠폰을 다시 읽지 않고 FK 값만 채우는 프록시로 INSERT한다
-        couponIssueRepository.saveAndFlush(CouponIssue(coupon = couponRepository.getReferenceById(couponId), userId = userId))
-        return IssueResult.ISSUED
+        val issued = couponIssueRepository.saveAndFlush(CouponIssue(coupon = couponRepository.getReferenceById(couponId), userId = userId))
+        return IssueResult.Issued(issued.id!!)
     }
 }

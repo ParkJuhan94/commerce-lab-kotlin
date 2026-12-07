@@ -28,18 +28,18 @@ class NoSyncCouponIssuer(
             transactionTemplate.execute { issueInTransaction(couponId, userId) }!!
         } catch (e: DataIntegrityViolationException) {
             // 같은 사용자의 동시 요청이 exists 확인을 함께 통과한 경우: (coupon_id, user_id) 유니크 제약이 막는다
-            IssueResult.ALREADY_ISSUED
+            IssueResult.AlreadyIssued
         }
 
     private fun issueInTransaction(couponId: Long, userId: Long): IssueResult {
         val coupon = couponRepository.findByIdOrNull(couponId)
-            ?: throw IllegalArgumentException("쿠폰이 없다: $couponId")
+            ?: return IssueResult.CouponNotFound
 
-        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.ALREADY_ISSUED
-        if (coupon.isSoldOut()) return IssueResult.SOLD_OUT
+        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.AlreadyIssued
+        if (coupon.isSoldOut()) return IssueResult.SoldOut
 
         coupon.increaseIssuedCount() // 더티 체킹이 UPDATE ... SET issued_count = <읽은 값 + 1>로 덮어쓴다
-        couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
-        return IssueResult.ISSUED
+        val issued = couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
+        return IssueResult.Issued(issued.id!!)
     }
 }

@@ -18,9 +18,17 @@ enum class IssueStrategy(val description: String) {
     C_REDIS_LUA("Redis 원자 연산: Lua 스크립트로 1인 1매·수량 확인과 기록, DB 저장 실패 시 Redis 보상"),
 }
 
-/** 12/13에 sealed class(성공·매진·이미 발급)로 바꿀 예정이라 지금은 최소 형태로 둔다. */
-enum class IssueResult {
-    ISSUED,
-    SOLD_OUT,
-    ALREADY_ISSUED,
+/**
+ * 발급 결과. 갈래마다 담는 데이터가 달라(발급만 발급 ID를 가진다) enum 대신 sealed 타입으로 둔다.
+ * - 쿠폰이 없는 경우도 예외가 아니라 결과로 돌려준다. 호출하는 쪽이 `when`에서 이 갈래를 빠뜨리면 컴파일 오류가 난다
+ * - 공유할 상태가 없어 sealed class가 아니라 sealed interface로 둔다
+ */
+sealed interface IssueResult {
+    data class Issued(val couponIssueId: Long) : IssueResult
+
+    data object SoldOut : IssueResult
+
+    data object AlreadyIssued : IssueResult
+
+    data object CouponNotFound : IssueResult
 }

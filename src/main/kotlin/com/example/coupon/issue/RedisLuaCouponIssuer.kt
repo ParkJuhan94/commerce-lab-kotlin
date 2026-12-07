@@ -34,28 +34,26 @@ class RedisLuaCouponIssuer(
     private val totalQuantities = ConcurrentHashMap<Long, Int>()
 
     override fun issue(couponId: Long, userId: Long): IssueResult {
+        // 없는 쿠폰은 Redis에 키를 만들기 전에 돌려보낸다
+        val totalQuantity = totalQuantityOf(couponId) ?: return IssueResult.CouponNotFound
         val key = issuedUsersKey(couponId)
-        val code = redisTemplate.execute(ISSUE_SCRIPT, listOf(key), userId.toString(), totalQuantityOf(couponId).toString())
+        val code = redisTemplate.execute(ISSUE_SCRIPT, listOf(key), userId.toString(), totalQuantity.toString())
         return when (code) {
-            ISSUED_CODE -> {
-                writeOrCompensate(key, couponId, userId)
-                IssueResult.ISSUED
-            }
-            ALREADY_ISSUED_CODE -> IssueResult.ALREADY_ISSUED
-            SOLD_OUT_CODE -> IssueResult.SOLD_OUT
+            ISSUED_CODE -> IssueResult.Issued(writeOrCompensate(key, couponId, userId))
+            ALREADY_ISSUED_CODE -> IssueResult.AlreadyIssued
+            SOLD_OUT_CODE -> IssueResult.SoldOut
             else -> error("알 수 없는 발급 스크립트 결과: $code")
         }
     }
 
-    private fun totalQuantityOf(couponId: Long): Int =
-        totalQuantities.computeIfAbsent(couponId) {
-            couponRepository.findByIdOrNull(couponId)?.totalQuantity
-                ?: throw IllegalArgumentException("쿠폰이 없다: $couponId")
-        }
+    /** 없는 쿠폰은 캐시하지 않는다(나중에 만들어질 수 있다) */
+    private fun totalQuantityOf(couponId: Long): Int? =
+        totalQuantities[couponId]
+            ?: couponRepository.findByIdOrNull(couponId)?.totalQuantity?.also { totalQuantities[couponId] = it }
 
-    private fun writeOrCompensate(key: String, couponId: Long, userId: Long) {
+    private fun writeOrCompensate(key: String, couponId: Long, userId: Long): Long {
         try {
-            issueWriter.write(couponId, userId)
+            return issueWriter.write(couponId, userId)
         } catch (e: Exception) {
             // DB에 남지 않은 발급을 Redis에서도 지운다. 보상마저 실패하면 Redis에만 자리가 남는다(덜 발급되는 쪽)
             runCatching { redisTemplate.opsForSet().remove(key, userId.toString()) }
@@ -78,7 +76,8 @@ class RedisLuaCouponIssuer(
 
 /** C의 DB 저장 단계. Redis가 통과시킨 요청만 들어온다. 테스트에서 저장 실패를 주입할 수 있게 인터페이스로 분리했다. */
 fun interface CouponIssueWriter {
-    fun write(couponId: Long, userId: Long)
+    /** 저장한 발급 행의 ID를 돌려준다 */
+    fun write(couponId: Long, userId: Long): Long
 }
 
 /**
@@ -93,12 +92,11 @@ class TransactionalCouponIssueWriter(
     private val couponIssueRepository: CouponIssueRepository,
     private val transactionTemplate: TransactionTemplate,
 ) : CouponIssueWriter {
-    override fun write(couponId: Long, userId: Long) {
-        transactionTemplate.executeWithoutResult {
+    override fun write(couponId: Long, userId: Long): Long =
+        transactionTemplate.execute {
             check(couponRepository.increaseIssuedCountIfAvailable(couponId) == 1) {
                 "Redis는 통과시켰지만 DB 수량이 이미 찼다(Redis와 DB 어긋남): $couponId"
             }
-            couponIssueRepository.saveAndFlush(CouponIssue(coupon = couponRepository.getReferenceById(couponId), userId = userId))
+            couponIssueRepository.saveAndFlush(CouponIssue(coupon = couponRepository.getReferenceById(couponId), userId = userId)).id!!
         }
-    }
 }
