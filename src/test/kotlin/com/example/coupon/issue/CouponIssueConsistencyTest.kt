@@ -19,6 +19,7 @@ import org.springframework.data.repository.findByIdOrNull
  * 모든 발급 방식에 같은 시나리오를 돌린다.
  * - 수량 100장에 서로 다른 사용자 1,000명 → 발급 행 정확히 100개, issued_count == 100
  * - 같은 사용자 10번 → 정확히 1장
+ * - 없는 쿠폰 → 예외 없이 CouponNotFound
  * 정합성을 보장하는 방식은 최종 상태뿐 아니라 요청별 결과 분포까지 단언한다(예외 0건). 데이터는 맞아도
  * 사용자에게 500을 돌려주는 구현을 걸러내기 위해서다.
  * 동기화 없는 방식(brokenByDesign)은 반대로 "정합성이 깨진다"를 단언한다: 테스트가 버그를 잡는다는 증거.
@@ -54,7 +55,7 @@ class CouponIssueConsistencyTest(
             } else {
                 issuedRows shouldBe 100L
                 issuedCount shouldBe 100
-                run.outcomes shouldBe mapOf(IssueResult.ISSUED.name to 100, IssueResult.SOLD_OUT.name to 900)
+                run.outcomes shouldBe mapOf(outcomeKey(IssueResult.Issued::class) to 100, outcomeKey(IssueResult.SoldOut::class) to 900)
             }
         }
 
@@ -70,10 +71,14 @@ class CouponIssueConsistencyTest(
 
             // A0도 유니크 제약이 마지막 방어선이라 1인 1매는 지켜져야 한다
             issuedRows shouldBe 1L
-            run.count(IssueResult.ISSUED) shouldBe 1
+            run.count(IssueResult.Issued::class) shouldBe 1
             if (issuer.strategy !in brokenByDesign) {
-                run.outcomes shouldBe mapOf(IssueResult.ALREADY_ISSUED.name to 9, IssueResult.ISSUED.name to 1)
+                run.outcomes shouldBe mapOf(outcomeKey(IssueResult.AlreadyIssued::class) to 9, outcomeKey(IssueResult.Issued::class) to 1)
             }
+        }
+
+        test("$name: 없는 쿠폰에 요청하면 예외가 아니라 CouponNotFound") {
+            issuer.issue(couponId = Long.MAX_VALUE, userId = userIdSeq.getAndIncrement()) shouldBe IssueResult.CouponNotFound
         }
     }
 })

@@ -3,3 +3,8 @@ spring:
     name: coupon-issue-kotlin
   jpa:
     open-in-view: false
+
+coupon:
+  issue:
+    # 발급 API가 쓸 방식(IssueStrategy). 정합성 테스트는 이 값과 무관하게 모든 방식을 돈다
+    strategy: C_REDIS_LUA

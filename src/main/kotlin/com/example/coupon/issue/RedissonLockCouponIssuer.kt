@@ -35,7 +35,7 @@ class RedissonLockCouponIssuer(
             return try {
                 transactionTemplate.execute { issueInTransaction(couponId, userId) }!!
             } catch (e: DataIntegrityViolationException) {
-                IssueResult.ALREADY_ISSUED
+                IssueResult.AlreadyIssued
             }
         } finally {
             // 만료로 이미 풀린 락을 unlock하면 IllegalMonitorStateException이 난다. 만료 자체가 정합성 위험이라 숨기지 않는다
@@ -46,14 +46,14 @@ class RedissonLockCouponIssuer(
 
     private fun issueInTransaction(couponId: Long, userId: Long): IssueResult {
         val coupon = couponRepository.findByIdOrNull(couponId)
-            ?: throw IllegalArgumentException("쿠폰이 없다: $couponId")
+            ?: return IssueResult.CouponNotFound
 
-        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.ALREADY_ISSUED
-        if (coupon.isSoldOut()) return IssueResult.SOLD_OUT
+        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.AlreadyIssued
+        if (coupon.isSoldOut()) return IssueResult.SoldOut
 
         coupon.increaseIssuedCount() // 락이 한 줄로 세우고 앞 요청은 커밋까지 끝났으므로 <읽은 값 + 1>이 최신 값이다
-        couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
-        return IssueResult.ISSUED
+        val issued = couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
+        return IssueResult.Issued(issued.id!!)
     }
 
     companion object {

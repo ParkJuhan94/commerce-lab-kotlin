@@ -31,7 +31,7 @@ class LockInsideTransactionCouponIssuer(
         try {
             transactionTemplate.execute { issueWithLock(couponId, userId) }!!
         } catch (e: DataIntegrityViolationException) {
-            IssueResult.ALREADY_ISSUED
+            IssueResult.AlreadyIssued
         }
 
     private fun issueWithLock(couponId: Long, userId: Long): IssueResult {
@@ -39,14 +39,14 @@ class LockInsideTransactionCouponIssuer(
         check(lock.tryLock(WAIT_SECONDS, LEASE_SECONDS, TimeUnit.SECONDS)) { "쿠폰 락 대기 시간 초과: $couponId" }
         try {
             val coupon = couponRepository.findByIdOrNull(couponId)
-                ?: throw IllegalArgumentException("쿠폰이 없다: $couponId")
+                ?: return IssueResult.CouponNotFound
 
-            if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.ALREADY_ISSUED
-            if (coupon.isSoldOut()) return IssueResult.SOLD_OUT
+            if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.AlreadyIssued
+            if (coupon.isSoldOut()) return IssueResult.SoldOut
 
             coupon.increaseIssuedCount()
-            couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
-            return IssueResult.ISSUED
+            val issued = couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
+            return IssueResult.Issued(issued.id!!)
         } finally {
             lock.unlock() // 여기서 풀리지만 커밋은 execute가 끝난 뒤다
         }

@@ -5,15 +5,19 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.reflect.KClass
 
-/** 요청 결과 집계. 예외는 클래스 이름으로 센다(데드락·락 타임아웃 등을 구분해 보려고). */
+/** 결과 집계 키. Issued는 발급 ID가 요청마다 달라 값이 아니라 갈래(클래스) 이름으로 센다 */
+fun outcomeKey(type: KClass<out IssueResult>): String = type.simpleName!!
+
+/** 요청 결과 집계. 결과는 갈래 이름(`outcomeKey`), 예외는 클래스 이름으로 센다(데드락·락 타임아웃 등을 구분해 보려고). */
 data class ConcurrentRunResult(
     val outcomes: Map<String, Int>,
     val elapsedMillis: Long,
     /** 예외 종류별 첫 번째 근본 원인 메시지(데드락인지 타임아웃인지 구분용) */
     val errorSamples: Map<String, String> = emptyMap(),
 ) {
-    fun count(result: IssueResult): Int = outcomes[result.name] ?: 0
+    fun count(type: KClass<out IssueResult>): Int = outcomes[outcomeKey(type)] ?: 0
 }
 
 /**
@@ -37,7 +41,7 @@ fun runConcurrently(requests: Int, threads: Int = 32, task: (index: Int) -> Issu
                 val index = nextIndex.getAndIncrement()
                 if (index >= requests) break
                 val key = try {
-                    task(index).name
+                    outcomeKey(task(index)::class)
                 } catch (e: Exception) {
                     "ERROR:${e.javaClass.simpleName}".also { key ->
                         errorSamples.putIfAbsent(key, rootCauseOf(e).let { "${it.javaClass.simpleName}: ${it.message}" })

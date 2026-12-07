@@ -25,18 +25,18 @@ class PessimisticLockCouponIssuer(
         try {
             transactionTemplate.execute { issueInTransaction(couponId, userId) }!!
         } catch (e: DataIntegrityViolationException) {
-            IssueResult.ALREADY_ISSUED
+            IssueResult.AlreadyIssued
         }
 
     private fun issueInTransaction(couponId: Long, userId: Long): IssueResult {
         val coupon = couponRepository.findByIdForUpdate(couponId)
-            ?: throw IllegalArgumentException("쿠폰이 없다: $couponId")
+            ?: return IssueResult.CouponNotFound
 
-        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.ALREADY_ISSUED
-        if (coupon.isSoldOut()) return IssueResult.SOLD_OUT
+        if (couponIssueRepository.existsByCouponIdAndUserId(couponId, userId)) return IssueResult.AlreadyIssued
+        if (coupon.isSoldOut()) return IssueResult.SoldOut
 
         coupon.increaseIssuedCount() // 락을 쥐고 있으므로 <읽은 값 + 1>로 덮어써도 안전하다
-        couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
-        return IssueResult.ISSUED
+        val issued = couponIssueRepository.saveAndFlush(CouponIssue(coupon = coupon, userId = userId))
+        return IssueResult.Issued(issued.id!!)
     }
 }

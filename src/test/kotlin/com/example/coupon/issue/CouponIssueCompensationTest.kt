@@ -12,6 +12,7 @@ import io.kotest.extensions.spring.SpringExtension
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
@@ -36,13 +37,14 @@ class FailingCouponIssueWriter(
     private val calls = AtomicInteger()
     val failures = AtomicInteger()
 
-    override fun write(couponId: Long, userId: Long) {
+    override fun write(couponId: Long, userId: Long): Long {
         val callNumber = calls.incrementAndGet()
-        transactionTemplate.executeWithoutResult {
-            delegate.write(couponId, userId)
-            if (shouldFail(callNumber)) {
-                failures.incrementAndGet()
-                throw InjectedFailure()
+        return transactionTemplate.execute {
+            delegate.write(couponId, userId).also {
+                if (shouldFail(callNumber)) {
+                    failures.incrementAndGet()
+                    throw InjectedFailure()
+                }
             }
         }
     }
@@ -83,11 +85,11 @@ class CouponIssueCompensationTest(
         couponIssueRepository.countByCouponId(couponId) shouldBe 0L
         couponRepository.findByIdOrNull(couponId)!!.issuedCount shouldBe 0
 
-        // 사용자 기록이 남았다면 ALREADY_ISSUED, 자리가 남았다면 마지막 사용자가 SOLD_OUT 대신 하나 덜 받는다
-        issuer.issue(couponId, u1) shouldBe IssueResult.ISSUED
-        issuer.issue(couponId, u2) shouldBe IssueResult.ISSUED
-        issuer.issue(couponId, u3) shouldBe IssueResult.ISSUED
-        issuer.issue(couponId, u4) shouldBe IssueResult.SOLD_OUT
+        // 사용자 기록이 남았다면 AlreadyIssued, 자리가 남았다면 마지막 사용자가 SoldOut 대신 하나 덜 받는다
+        issuer.issue(couponId, u1).shouldBeInstanceOf<IssueResult.Issued>()
+        issuer.issue(couponId, u2).shouldBeInstanceOf<IssueResult.Issued>()
+        issuer.issue(couponId, u3).shouldBeInstanceOf<IssueResult.Issued>()
+        issuer.issue(couponId, u4) shouldBe IssueResult.SoldOut
 
         redisIssuedCount(couponId) shouldBe 3L
         couponIssueRepository.countByCouponId(couponId) shouldBe 3L
@@ -109,13 +111,13 @@ class CouponIssueCompensationTest(
                 "issued_count=$issuedCount, ${run.elapsedMillis}ms, ${run.outcomes} ${run.errorSamples}",
         )
 
-        val issued = run.count(IssueResult.ISSUED)
+        val issued = run.count(IssueResult.Issued::class)
         val failed = writer.failures.get()
         failed shouldBeGreaterThan 0
         run.outcomes shouldBe mapOf(
             "ERROR:${InjectedFailure::class.simpleName}" to failed,
-            IssueResult.ISSUED.name to issued,
-            IssueResult.SOLD_OUT.name to 1_000 - issued - failed,
+            outcomeKey(IssueResult.Issued::class) to issued,
+            outcomeKey(IssueResult.SoldOut::class) to 1_000 - issued - failed,
         )
         // 실패로 돌려받은 자리를 뒤 요청이 다시 쓸지는 타이밍에 달렸으므로 100장을 다 채우는지는 단언하지 않는다.
         // 지켜야 하는 것은 초과 발급이 없고 세 값(Redis·발급 행·issued_count)과 ISSUED 응답 수가 모두 같다는 것이다
