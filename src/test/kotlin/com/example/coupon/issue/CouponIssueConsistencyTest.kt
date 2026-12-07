@@ -23,6 +23,7 @@ import org.springframework.data.repository.findByIdOrNull
  * 정합성을 보장하는 방식은 최종 상태뿐 아니라 요청별 결과 분포까지 단언한다(예외 0건). 데이터는 맞아도
  * 사용자에게 500을 돌려주는 구현을 걸러내기 위해서다.
  * 동기화 없는 방식(brokenByDesign)은 반대로 "정합성이 깨진다"를 단언한다: 테스트가 버그를 잡는다는 증거.
+ * 동시 요청은 스레드풀과 코루틴 두 러너(RequestRunner)로 각각 보낸다. 같은 단언이 동시 실행 수가 달라도 성립하는지 본다.
  */
 @ApplyExtension(SpringExtension::class)
 @SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop"])
@@ -36,19 +37,21 @@ class CouponIssueConsistencyTest(
     val brokenByDesign = setOf(IssueStrategy.A0_NO_SYNC, IssueStrategy.B_LOCK_INSIDE_TX)
     val userIdSeq = java.util.concurrent.atomic.AtomicLong(1)
 
-    issuers.sortedBy { it.strategy }.forEach { issuer ->
-        val name = issuer.strategy.name
+    val runs = RequestRunner.entries.flatMap { runner -> issuers.sortedBy { it.strategy }.map { runner to it } }
+
+    runs.forEach { (runner, issuer) ->
+        val name = "[$runner] ${issuer.strategy.name}"
 
         test("$name: 100장에 1,000명이 동시에 요청") {
             val coupon = couponRepository.save(Coupon(name = "$name 선착순", totalQuantity = 100))
             val couponId = coupon.id!!
             val baseUserId = userIdSeq.getAndAdd(1_000)
 
-            val run = runConcurrently(requests = 1_000) { i -> issuer.issue(couponId, baseUserId + i) }
+            val run = runner.run(requests = 1_000) { i -> issuer.issue(couponId, baseUserId + i) }
 
             val issuedRows = couponIssueRepository.countByCouponId(couponId)
             val issuedCount = couponRepository.findByIdOrNull(couponId)!!.issuedCount
-            println("[$name] 1,000명: rows=$issuedRows, issued_count=$issuedCount, ${run.elapsedMillis}ms, ${run.outcomes} ${run.errorSamples}")
+            println("$name 1,000명: rows=$issuedRows, issued_count=$issuedCount, ${run.elapsedMillis}ms, 최대 동시 ${run.maxInFlight}, ${run.outcomes} ${run.errorSamples}")
 
             if (issuer.strategy in brokenByDesign) {
                 (issuedRows to issuedCount) shouldNotBe (100L to 100)
@@ -64,10 +67,10 @@ class CouponIssueConsistencyTest(
             val couponId = coupon.id!!
             val userId = userIdSeq.getAndIncrement()
 
-            val run = runConcurrently(requests = 10, threads = 10) { issuer.issue(couponId, userId) }
+            val run = runner.run(requests = 10) { issuer.issue(couponId, userId) }
 
             val issuedRows = couponIssueRepository.countByCouponId(couponId)
-            println("[$name] 같은 사용자 10번: rows=$issuedRows, ${run.elapsedMillis}ms, ${run.outcomes} ${run.errorSamples}")
+            println("$name 같은 사용자 10번: rows=$issuedRows, ${run.elapsedMillis}ms, 최대 동시 ${run.maxInFlight}, ${run.outcomes} ${run.errorSamples}")
 
             // A0도 유니크 제약이 마지막 방어선이라 1인 1매는 지켜져야 한다
             issuedRows shouldBe 1L
@@ -76,8 +79,11 @@ class CouponIssueConsistencyTest(
                 run.outcomes shouldBe mapOf(outcomeKey(IssueResult.AlreadyIssued::class) to 9, outcomeKey(IssueResult.Issued::class) to 1)
             }
         }
+    }
 
-        test("$name: 없는 쿠폰에 요청하면 예외가 아니라 CouponNotFound") {
+    // 동시 요청이 없는 시나리오라 러너와 무관하게 방식마다 한 번만 돈다
+    issuers.sortedBy { it.strategy }.forEach { issuer ->
+        test("${issuer.strategy.name}: 없는 쿠폰에 요청하면 예외가 아니라 CouponNotFound") {
             issuer.issue(couponId = Long.MAX_VALUE, userId = userIdSeq.getAndIncrement()) shouldBe IssueResult.CouponNotFound
         }
     }
