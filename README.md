@@ -12,6 +12,8 @@
 - [x] B Redisson 분산락: 정합성 테스트 통과. 트랜잭션 안에서 락을 잡는 잘못된 순서는 테스트가 잡아냄
 - [x] C Redis 원자 연산(Lua): 정합성 테스트 통과. DB 저장 실패를 주입해도 Redis 보상으로 두 저장소의 발급 수가 같음
 - [x] 발급 API: 결과를 sealed 타입(발급·매진·이미 발급·쿠폰 없음)으로 바꾸고 `when`으로 HTTP 응답에 매핑, 방식별 비교표
+- [x] A2를 Exposed DSL로 다시 구현: 같은 정합성 테스트 통과
+- [x] 정합성 테스트를 스레드풀·코루틴 두 러너로 각각 실행: 실제 최대 동시 실행 수 측정
 
 ## 요구사항
 
@@ -31,6 +33,7 @@
 | A0 동기화 없음 | 발급 행 167~195, `issued_count` 75~84, 데드락 805~833건 | 1장, 데드락 6~9건 | 초과 발급 + lost update + 데드락 |
 | A1 비관적 락 | 발급 행 100, `issued_count` 100, `ISSUED` 100 + `SOLD_OUT` 900 | 1장, `ALREADY_ISSUED` 9 | 예외 0건. 9건 모두 락 안의 중복 확인에서 걸러짐 |
 | A2 조건부 UPDATE | 발급 행 100, `issued_count` 100, `ISSUED` 100 + `SOLD_OUT` 900 | 1장, `ALREADY_ISSUED` 9 | 예외 0건. 9건 모두 유니크 위반 → 롤백으로 걸러짐 |
+| A2 Exposed DSL | 발급 행 100, `issued_count` 100, `ISSUED` 100 + `SOLD_OUT` 900 | 1장, `ALREADY_ISSUED` 9 | A2와 같음. 아래 "A2 Exposed" 참고 |
 | B Redisson 분산락 | 발급 행 100, `issued_count` 100, `ISSUED` 100 + `SOLD_OUT` 900 | 1장, `ALREADY_ISSUED` 9 | 예외 0건. 9건 모두 락 안의 중복 확인에서 걸러짐 |
 | B 잘못된 순서 (락을 트랜잭션 안에서) | 발급 행 199~200, `issued_count` 100 | 1장, `ALREADY_ISSUED` 9 | 예외 0건이라 결과 분포만 보면 정상처럼 보임. 초과 발급 + lost update |
 | C Redis 원자 연산 (Lua) | 발급 행 100, `issued_count` 100, `ISSUED` 100 + `SOLD_OUT` 900 | 1장, `ALREADY_ISSUED` 9 | 예외 0건. 9건 모두 Lua 스크립트에서 걸러져 DB에 닿지 않음 |
@@ -140,6 +143,46 @@ Redis와 DB는 한 트랜잭션으로 묶이지 않습니다. Lua 스크립트�
 
 정리하면, Redis는 앞단에서 빠르게 거르는 역할이고 수량·1인 1매의 마지막 방어선은 여전히 DB입니다. 그래서 DB 저장은 A2와 같은 조건부 UPDATE를 INSERT보다 먼저 실행합니다.
 
+### A2 Exposed: 같은 조건부 UPDATE를 JPA 없이
+
+A2와 쿼리 순서·중복 확인 위치를 똑같이 두고 Exposed DSL(1.6.1)로만 다시 썼습니다. 두 러너 × 3회 모두 정합성 테스트를 통과했습니다(1,000명 `ISSUED` 100 + `SOLD_OUT` 900, 같은 사용자 `ISSUED` 1 + `ALREADY_ISSUED` 9, 예외 0건).
+
+| | A2 (JPA) | A2 Exposed |
+|---|---|---|
+| 조건부 UPDATE | JPQL 문자열(`@Query`) | 타입이 있는 코드(`CouponTable.update({ ... issuedCount less totalQuantity }) { it[issuedCount] = issuedCount + 1 }`) |
+| INSERT가 나가는 시점 | `saveAndFlush`의 flush 때 | 호출한 줄에서 바로. 영속성 컨텍스트·더티 체킹이 없습니다 |
+| 쿠폰 FK | `getReferenceById` 프록시 | FK 값(`coupon_id`)만 넣습니다 |
+| 유니크 위반 | Spring이 `DataIntegrityViolationException`으로 변환 | 변환 없이 `ExposedSQLException`. MySQL 오류 코드 1062로 판별합니다 |
+| 스키마 | 엔티티가 소유(DDL 생성) | 같은 테이블을 매핑만 합니다. 제약은 선언하지 않습니다 |
+| 1,000명 처리 시간 (스레드풀, 3회) | 809~1,131ms | 786~890ms |
+
+처리 시간은 범위가 겹쳐 이 규모에서는 차이를 말할 수 없습니다. 쿼리 수가 같으니(`exists`·조건부 UPDATE·INSERT) 차이가 난다면 Hibernate 자체의 오버헤드일 텐데, 구간별로 재지는 않았습니다.
+
+만난 함정 두 가지입니다.
+
+- 트랜잭션 매니저 공존: Exposed의 `SpringTransactionManager`나 그것으로 만든 `TransactionTemplate`을 빈으로 등록하면, Boot의 JPA 트랜잭션 매니저·`TransactionTemplate` 자동 구성이 `@ConditionalOnMissingBean`으로 빠져 기존 방식(A1·A2·B·C)의 트랜잭션까지 Exposed 쪽으로 바뀝니다. 그래서 전용 매니저와 템플릿을 자체 타입 `ExposedTransactions`로 감싸 등록했습니다. 같은 DataSource(HikariCP 풀)를 씁니다
+- checked 예외 감싸기: 처음 실행에서 같은 사용자 10번이 `ALREADY_ISSUED` 대신 `UndeclaredThrowableException` 9건으로 끝났습니다. `ExposedSQLException`은 `SQLException`을 상속한 Java checked 예외라, `TransactionTemplate`이 롤백한 뒤 `UndeclaredThrowableException`으로 감싸 던집니다. Kotlin에는 checked 예외가 없어 컴파일러가 알려 주지 않고, JPA에서는 Spring이 런타임 예외로 변환해 줘서 드러나지 않던 차이입니다. `ExposedTransactions.execute`에서 원래 예외를 꺼내 던지게 고쳤습니다
+
+### 코루틴 러너: "1,000명 동시"는 실제로 몇 개 동시인가
+
+정합성 테스트를 두 러너로 각각 돌립니다(`RequestRunner`). 스레드풀 러너는 기존대로 32스레드, 코루틴 러너는 요청마다 `launch(Dispatchers.IO)` 하나씩 1,000개를 띄우고 모두 출발선에 모인 뒤 한 번에 풉니다. 발급 호출이 같은 순간에 몇 개 실행 중이었는지(`maxInFlight`)를 함께 셉니다.
+
+- 코루틴 1,000개를 띄워도 최대 동시 실행은 3회 모두 64였습니다(스레드풀은 32). 발급 호출이 블로킹(JDBC·Redis)이라 코루틴이 스레드를 쥔 채 실행되고, `Dispatchers.IO`의 기본 병렬도가 64(코어 수가 64보다 적으면 64)이기 때문입니다. 출발선에서 기다리는 동안은 suspend라 스레드를 쥐지 않습니다
+- 그 64개도 DB에는 동시에 닿지 않습니다. HikariCP 기본 풀이 10이라, DB 작업을 하는 방식은 커넥션을 얻은 10개만 동시에 쿼리를 보내고 나머지는 커넥션을 기다립니다(풀 대기 수는 재지 않았습니다). 앱에서 "동시 1,000"은 실제로는 64 → 10으로 좁혀집니다
+- 결과는 두 러너가 같았습니다: 정합성을 보장하는 방식은 모두 통과, A0과 B 잘못된 순서는 둘 다 깨짐
+
+| 방식 | 스레드풀 (최대 동시 32) | 코루틴 (최대 동시 64) |
+|---|---|---|
+| A0 동기화 없음 | 발급 행 206~218, 데드락 782~794건, 1,228~1,367ms | 발급 행 149~163, 데드락 837~851건, 741~979ms |
+| A1 비관적 락 | 909~1,019ms | 668~720ms |
+| A2 조건부 UPDATE | 809~1,131ms | 695~886ms |
+| A2 Exposed DSL | 786~890ms | 626~705ms |
+| B Redisson 분산락 | 2,130~2,735ms | 1,776~2,257ms |
+| B 잘못된 순서 | 발급 행 199~200, 1,273~2,117ms | 발급 행 200, 1,096~1,204ms |
+| C Redis 원자 연산 | 179~271ms | 169~189ms |
+
+코루틴 쪽이 대체로 빨랐지만 러너 때문이라고 말할 수 없습니다. 같은 JVM에서 스레드풀 테스트가 모두 먼저 돌고 코루틴 테스트가 뒤에 돌아, JIT·커넥션 풀 워밍업 효과와 섞여 있습니다. A0은 동시 실행이 늘자 데드락이 더 많아지고 발급 행이 줄었는데, 이것도 같은 이유로 3회만으로는 단정하지 않습니다.
+
 ## 발급 API
 
 `POST /coupons/{couponId}/issues`, 본문 `{"userId": 1}`. 인증이 없는 실습이라 `userId`를 본문으로 받습니다.
@@ -168,6 +211,8 @@ Docker가 필요합니다(Testcontainers가 MySQL과 Redis를 띄웁니다).
 - B의 락은 쿠폰마다 하나(`coupon:issue-lock:{id}`)입니다. 락을 기다리는 동안에는 트랜잭션도 DB 커넥션도 잡지 않습니다(A1은 `FOR UPDATE`를 기다리는 동안 커넥션을 쥡니다)
 - C의 Lua 스크립트는 `StringRedisTemplate` + `RedisScript`로 실행합니다(EVALSHA 캐시 자동). 별도 의존성 없이, Redisson 스타터가 가져오는 `spring-boot-starter-data-redis`와 Redisson의 `RedisConnectionFactory`를 그대로 씁니다
 - C의 DB 저장 단계는 `CouponIssueWriter` 인터페이스로 분리했습니다. 보상 테스트가 실패를 주입한 Writer로 C 인스턴스를 직접 만들 수 있게 하려는 것이고, 운영 코드에는 테스트용 분기가 없습니다
+- Exposed는 starter(`exposed-spring-boot4-starter`) 대신 `spring7-transaction`만 씁니다. 전용 `SpringTransactionManager`와 `TransactionTemplate`을 자체 타입 `ExposedTransactions`로 감싸, Boot의 JPA 트랜잭션 자동 구성이 빠지지 않게 했습니다("A2 Exposed" 참고)
+- 정합성 테스트는 스레드풀·코루틴 두 러너(`RequestRunner`)로 같은 시나리오를 돌립니다. 비교표 처리 시간의 기준은 스레드풀 러너이고, `CouponIssueCompensationTest`는 스레드풀 러너만 씁니다
 - Redisson은 `redisson-spring-boot-starter` 4.8.0을 씁니다. Boot 4의 `DataRedisConnectionDetails`를 읽으므로 테스트에서는 Redis 컨테이너에 `@ServiceConnection(name = "redis")`만 붙이면 연결됩니다
 
 - 발급 결과는 `sealed interface`입니다. 발급만 발급 ID를 담아 갈래마다 데이터가 달라 enum으로는 표현할 수 없고, 공유할 상태가 없어 sealed class가 아니라 interface로 두었습니다. 쿠폰이 없는 경우도 예외가 아니라 결과의 한 갈래라, 컨트롤러의 `when`이 이 경우를 빠뜨리면 컴파일 오류가 납니다
