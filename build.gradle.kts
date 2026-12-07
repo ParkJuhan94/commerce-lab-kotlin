@@ -28,6 +28,10 @@ dependencies {
     implementation("tools.jackson.module:jackson-module-kotlin")
     // B: 분산락. 4.8.0은 Boot 4.1(DataRedisConnectionDetails)용 자동 구성을 포함한다
     implementation("org.redisson:redisson-spring-boot-starter:4.8.0")
+    // A2_EXPOSED: 같은 조건부 UPDATE를 Exposed DSL로. starter 대신 Spring 7용 트랜잭션 매니저만 쓴다(ExposedTransactions 참고)
+    implementation("org.jetbrains.exposed:exposed-jdbc:1.6.1")
+    implementation("org.jetbrains.exposed:exposed-java-time:1.6.1")
+    implementation("org.jetbrains.exposed:spring7-transaction:1.6.1")
     runtimeOnly("com.mysql:mysql-connector-j")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
@@ -40,6 +44,8 @@ dependencies {
     testImplementation("io.kotest:kotest-assertions-core:6.0.0")
     testImplementation("io.kotest:kotest-extensions-spring:6.0.0")
     testImplementation("io.mockk:mockk:1.14.5")
+    // 정합성 테스트의 코루틴 러너(버전은 Boot BOM이 관리)
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
