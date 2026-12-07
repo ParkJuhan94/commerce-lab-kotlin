@@ -41,3 +41,15 @@
 **다음 작업**
 - C PR 머지 → 12/13 컨트롤러·sealed class 결과 타입
 - 미확인: C·B 속도 차이의 구간별 원인, A0 데드락 원인(`SHOW ENGINE INNODB STATUS`)
+
+### 2026-12-08 - 발급 API·sealed 결과 타입·방식별 비교표
+**변경 사항**
+- `IssueResult`를 sealed interface(`Issued(id)`·`SoldOut`·`AlreadyIssued`·`CouponNotFound`)로, `POST /coupons/{id}/issues` 컨트롤러 추가, README "방식별 비교"·"발급 API" (근거·수치는 README)
+
+**결정 사항**
+- 쿠폰 없음은 예외가 아니라 결과 갈래, HTTP는 201 / 409 + code / 404, 방식은 `coupon.issue.strategy` 설정(기본 C)
+- 테스트는 `@WebMvcTest` + MockK 빈(springmockk 미사용)과 `@SpringBootTest` 통합 둘 다. Boot 4는 `spring-boot-starter-webmvc-test` 필요
+
+**다음 작업**
+- 12/14 예비일: 포트폴리오 원재료 갱신, 지마켓 "선착순 쿠폰 10만 장" 답을 실측으로
+- 미확인: C·B 속도 차이 구간별 원인, A0 데드락 원인(`SHOW ENGINE INNODB STATUS`), Redis 장애 시 동작(비교표는 설계 분석)
