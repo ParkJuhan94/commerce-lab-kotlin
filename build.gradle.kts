@@ -69,4 +69,6 @@ allOpen {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // 측정 스펙(com.example.coupon.measure)은 -Pmeasure를 줄 때만 돈다(MeasureEnabled)
+    systemProperty("coupon.measure", providers.gradleProperty("measure").isPresent.toString())
 }
