@@ -30,6 +30,9 @@ import java.util.concurrent.ConcurrentHashMap
  * DB까지 내려가 예외로 끝난다(README "Redis 장애" 실측).
  * 응답은 그 사용자 한 명만 DB에서 확인해 정하고, 전체 재구성은 쿠폰마다 이 인스턴스 안에서 한 번에 하나만 돌린다.
  * 요청마다 전체를 다시 채우면 유실 직후 동시 요청 수만큼 겹쳐 10만 장에서 Redis를 1.4초 붙잡았다(README "C 재구성 비용").
+ *
+ * Redis가 다운되면 발급 스크립트 호출만 서킷 브레이커로 감싸 빨리 실패시키고 DB 방식(A2)으로 발급한다([RedisFallbackGuard]).
+ * DB 쓰기가 원래 조건부 UPDATE라 우회한 요청과 섞여도 수량이 어긋나지 않는다.
  */
 @Service
 class RedisLuaCouponIssuer(
@@ -37,6 +40,7 @@ class RedisLuaCouponIssuer(
     private val couponRepository: CouponRepository,
     private val couponIssueRepository: CouponIssueRepository,
     private val issueWriter: CouponIssueWriter,
+    private val redisFallbackGuard: RedisFallbackGuard,
 ) : CouponIssuer {
     override val strategy = IssueStrategy.C_REDIS_LUA
 
@@ -50,12 +54,17 @@ class RedisLuaCouponIssuer(
         // 없는 쿠폰은 Redis에 키를 만들기 전에 돌려보낸다
         val totalQuantity = totalQuantityOf(couponId) ?: return IssueResult.CouponNotFound
         val key = issuedUsersKey(couponId)
-        val code = redisTemplate.execute(ISSUE_SCRIPT, listOf(key), userId.toString(), totalQuantity.toString())
-        return when (code) {
-            ISSUED_CODE -> writeOrRecover(key, couponId, userId, totalQuantity)
-            ALREADY_ISSUED_CODE -> IssueResult.AlreadyIssued
-            SOLD_OUT_CODE -> IssueResult.SoldOut
-            else -> error("알 수 없는 발급 스크립트 결과: $code")
+        return redisFallbackGuard.issueOrFallback(
+            couponId,
+            userId,
+            redisCall = { redisTemplate.execute(ISSUE_SCRIPT, listOf(key), userId.toString(), totalQuantity.toString()) },
+        ) { code ->
+            when (code) {
+                ISSUED_CODE -> writeOrRecover(key, couponId, userId, totalQuantity)
+                ALREADY_ISSUED_CODE -> IssueResult.AlreadyIssued
+                SOLD_OUT_CODE -> IssueResult.SoldOut
+                else -> error("알 수 없는 발급 스크립트 결과: $code")
+            }
         }
     }
 

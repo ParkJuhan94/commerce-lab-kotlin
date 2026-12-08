@@ -3,8 +3,17 @@ spring:
     name: coupon-issue-kotlin
   jpa:
     open-in-view: false
+  data:
+    redis:
+      # Redisson 스타터가 응답·연결 타임아웃으로 읽는다(기본 3초·10초). 정상일 때 발급 Lua는 최대 수십 ms,
+      # 10만 장 재구성 스크립트도 0.2초 안이라 그 위로 여유를 둔다. 다운 때는 실패한 요청을 DB 방식으로 우회한다(RedisFallbackGuard)
+      timeout: 500ms
+      connect-timeout: 500ms
 
 coupon:
   issue:
     # 발급 API가 쓸 방식(IssueStrategy). 정합성 테스트는 이 값과 무관하게 모든 방식을 돈다
     strategy: C_REDIS_LUA
+  redis:
+    # Redisson 재시도 횟수(기본 4회). 실패하면 DB 방식으로 우회하므로 다시 기다리지 않는다
+    retry-attempts: 0

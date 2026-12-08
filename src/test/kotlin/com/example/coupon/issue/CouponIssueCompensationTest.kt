@@ -63,6 +63,7 @@ class CouponIssueCompensationTest(
     @Autowired private val couponIssueRepository: CouponIssueRepository,
     @Autowired private val issueWriter: CouponIssueWriter,
     @Autowired private val transactionTemplate: TransactionTemplate,
+    @Autowired private val redisFallbackGuard: RedisFallbackGuard,
 ) : FunSpec({
 
     // 정합성 테스트와 같은 컨텍스트(같은 DB·Redis)를 쓰므로 사용자 ID 대역을 겹치지 않게 둔다
@@ -70,7 +71,7 @@ class CouponIssueCompensationTest(
 
     fun issuerFailingWhen(shouldFail: (Int) -> Boolean): Pair<RedisLuaCouponIssuer, FailingCouponIssueWriter> {
         val writer = FailingCouponIssueWriter(issueWriter, transactionTemplate, shouldFail)
-        return RedisLuaCouponIssuer(redisTemplate, couponRepository, couponIssueRepository, writer) to writer
+        return RedisLuaCouponIssuer(redisTemplate, couponRepository, couponIssueRepository, writer, redisFallbackGuard) to writer
     }
 
     fun redisIssuedCount(couponId: Long): Long = redisTemplate.opsForSet().size(RedisLuaCouponIssuer.issuedUsersKey(couponId)) ?: 0
