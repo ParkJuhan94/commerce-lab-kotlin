@@ -5,13 +5,16 @@ import com.example.coupon.RedisTestcontainersConfig
 import com.example.coupon.domain.Coupon
 import com.example.coupon.domain.CouponIssueRepository
 import com.example.coupon.domain.CouponRepository
+import com.example.coupon.issue.ConditionalUpdateCouponIssuer
 import com.example.coupon.issue.CouponIssueWriter
+import com.example.coupon.issue.RedisFallbackGuard
 import com.example.coupon.issue.RedisLuaCouponIssuer
 import com.example.coupon.issue.RequestRunner
 import com.example.coupon.issue.TransactionalCouponIssueWriter
 import com.zaxxer.hikari.HikariDataSource
 import com.zaxxer.hikari.metrics.IMetricsTracker
 import com.zaxxer.hikari.metrics.MetricsTrackerFactory
+import io.github.resilience4j.circuitbreaker.CircuitBreaker
 import io.kotest.core.annotation.EnabledIf
 import io.kotest.core.extensions.ApplyExtension
 import io.kotest.core.spec.style.FunSpec
@@ -27,6 +30,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.data.redis.connection.RedisConnectionFactory
 import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.mysql.MySQLContainer
 import java.io.File
 import java.sql.DriverManager
@@ -109,7 +113,12 @@ abstract class CWriteWaitMeasurement(
             val timedWriter = CouponIssueWriter { couponId, userId ->
                 timer.time("db:write") { PoolAcquireTracker.duringWrite { writer.write(couponId, userId) } }
             }
-            val issuer = RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, couponIssueRepository, timedWriter)
+            // Redis는 정상이라 우회하지 않는다. 생성자를 바꾸지 않으려고 가드를 여기서 만든다
+            val guard = RedisFallbackGuard(
+                CircuitBreaker.ofDefaults("measure"),
+                ConditionalUpdateCouponIssuer(couponRepository, couponIssueRepository, TransactionTemplate(transactionManager)),
+            )
+            val issuer = RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, couponIssueRepository, timedWriter, guard)
             val couponId = couponRepository.save(Coupon(name = "$label 쓰기 대기 측정 $round", totalQuantity = 100)).id!!
             val baseUserId = userIdSeq.getAndAdd(1_000)
 

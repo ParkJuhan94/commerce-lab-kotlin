@@ -7,6 +7,7 @@ import com.example.coupon.domain.CouponIssueRepository
 import com.example.coupon.domain.CouponRepository
 import com.example.coupon.issue.CouponIssueWriter
 import com.example.coupon.issue.CouponIssuer
+import com.example.coupon.issue.RedisFallbackGuard
 import com.example.coupon.issue.RedisLuaCouponIssuer
 import com.example.coupon.issue.RedissonLockCouponIssuer
 import com.example.coupon.issue.RequestRunner
@@ -44,20 +45,21 @@ class RedisIssuerLatencyMeasurement(
     @Autowired private val couponRepository: CouponRepository,
     @Autowired private val couponIssueRepository: CouponIssueRepository,
     @Autowired private val issueWriter: CouponIssueWriter,
+    @Autowired private val redisFallbackGuard: RedisFallbackGuard,
 ) : FunSpec({
 
     val userIdSeq = AtomicLong(20_000_000)
     val report = StringBuilder()
 
     fun redissonIssuer(timer: SegmentTimer): CouponIssuer = RedissonLockCouponIssuer(
-        redissonClient.timed(timer), couponRepository, couponIssueRepository, TimedTransactionTemplate(transactionManager, timer),
+        redissonClient.timed(timer), couponRepository, couponIssueRepository, TimedTransactionTemplate(transactionManager, timer), redisFallbackGuard,
     )
 
     fun luaIssuer(timer: SegmentTimer): CouponIssuer {
         // 운영 빈과 같은 Writer를 쓰되, 트랜잭션 구간도 재려고 TransactionTemplate만 바꾼 인스턴스를 만든다
         check(issueWriter is TransactionalCouponIssueWriter)
         val writer = TransactionalCouponIssueWriter(couponRepository, couponIssueRepository, TimedTransactionTemplate(transactionManager, timer))
-        return RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, couponIssueRepository, writer.timed(timer))
+        return RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, couponIssueRepository, writer.timed(timer), redisFallbackGuard)
     }
 
     fun resetRedisStats() = redisTemplate.execute { it.serverCommands().resetConfigStats() }

@@ -12,6 +12,7 @@ import com.example.coupon.issue.RequestRunner
 import eu.rekawek.toxiproxy.Proxy
 import eu.rekawek.toxiproxy.ToxiproxyClient
 import eu.rekawek.toxiproxy.model.ToxicDirection
+import io.github.resilience4j.circuitbreaker.CircuitBreaker
 import io.kotest.core.annotation.EnabledIf
 import io.kotest.core.extensions.ApplyExtension
 import io.kotest.core.spec.style.FunSpec
@@ -32,6 +33,7 @@ import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.Network
 import org.testcontainers.toxiproxy.ToxiproxyContainer
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -44,7 +46,9 @@ import java.util.concurrent.atomic.AtomicLong
  * - 응답 없음: 연결은 살려 두고 앱 → Redis 방향의 데이터를 버린다(Redis가 멈춘 것과 비슷하다). 명령이 Redis에 닿지 않는다
  * - 데이터 유실: 발급 도중 Redis 컨테이너 안에서 FLUSHALL을 실행한다(복제 없는 페일오버로 데이터가 사라진 상황)
  * 발급 도중 장애는 50번째 요청이 출발할 때 넣는다. 그때는 아직 100장이 다 나가지 않아 발급 경쟁 한가운데다.
- * Redisson 설정은 기본값 그대로다(응답 타임아웃 3초, 재시도 4회, 재시도 간격 1~2초). 결과는 이 값에 크게 좌우된다.
+ * Redisson 설정은 application.yml을 따른다(처음 측정은 기본값: 응답 타임아웃 3초, 재시도 4회, 재시도 간격 1~2초). 결과는 이 값에 크게 좌우된다.
+ * B·C는 Redis 호출이 실패하거나 서킷이 열려 있으면 DB 방식으로 우회한다(RedisFallbackGuard). 회차마다 우회 수와 서킷 상태 전이를 남기고,
+ * 다음 회차가 닫힌 서킷에서 시작하도록 회차 끝에 서킷을 초기화한다.
  */
 @EnabledIf(MeasureEnabled::class)
 @ApplyExtension(SpringExtension::class)
@@ -59,11 +63,26 @@ class RedisFailureMeasurement(
     @Autowired private val couponRepository: CouponRepository,
     @Autowired private val couponIssueRepository: CouponIssueRepository,
     @Autowired private val jdbcTemplate: JdbcTemplate,
+    @Autowired private val redisCircuitBreaker: CircuitBreaker,
 ) : FunSpec({
 
     val userIdSeq = AtomicLong(40_000_000)
     val report = StringBuilder()
     val faultExecutor = Executors.newSingleThreadExecutor()
+
+    // 회차마다 초기화하는 서킷 브레이커 관찰 값. 시각은 회차 시작 기준 ms
+    var roundStartNanos = System.nanoTime()
+    val notPermitted = AtomicLong()
+    val redisErrors = AtomicLong()
+    val circuitEvents = ConcurrentLinkedQueue<String>()
+    fun sinceRoundStart() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - roundStartNanos)
+    fun startRound() {
+        redisCircuitBreaker.reset()
+        notPermitted.set(0)
+        redisErrors.set(0)
+        circuitEvents.clear()
+        roundStartNanos = System.nanoTime()
+    }
 
     /** 장애를 풀고, 앱의 Redis 클라이언트가 명령에 다시 성공할 때까지 걸린 시간을 잰다 */
     fun restoreAndAwaitRecovery(): Long {
@@ -115,6 +134,10 @@ class RedisFailureMeasurement(
         report.appendLine(timer.report())
         report.appendLine(stateReport(issuer, couponId, run.count(IssueResult.Issued::class)))
         if (recoveryMs != null) report.appendLine("  장애를 푼 뒤 Redis 명령 첫 성공까지 ${recoveryMs}ms")
+        report.appendLine(
+            "  DB 우회 ${notPermitted.get() + redisErrors.get()}건(서킷 열림 ${notPermitted.get()} + Redis 호출 실패 ${redisErrors.get()}), " +
+                "끝난 뒤 서킷 ${redisCircuitBreaker.state}, 사건 ${circuitEvents.toList()}",
+        )
     }
 
     val targets = listOf("B" to redissonIssuer, "C" to luaIssuer)
@@ -125,6 +148,15 @@ class RedisFailureMeasurement(
             "Redisson 설정: timeout ${config.timeout}ms, retryAttempts ${config.retryAttempts}, retryDelay ${config.retryDelay}, " +
                 "connectTimeout ${config.connectTimeout}ms, reconnectionDelay ${config.reconnectionDelay}, pingConnectionInterval ${config.pingConnectionInterval}ms",
         )
+        val cb = redisCircuitBreaker.circuitBreakerConfig
+        report.appendLine(
+            "서킷: window ${cb.slidingWindowSize}, minimumCalls ${cb.minimumNumberOfCalls}, failureRate ${cb.failureRateThreshold}%, " +
+                "open 대기 ${cb.waitIntervalFunctionInOpenState.apply(1)}ms, halfOpen 허용 ${cb.permittedNumberOfCallsInHalfOpenState}",
+        )
+        redisCircuitBreaker.eventPublisher
+            .onCallNotPermitted { notPermitted.incrementAndGet() }
+            .onError { redisErrors.incrementAndGet() }
+            .onStateTransition { circuitEvents += "${sinceRoundStart()}ms ${it.stateTransition}" }
     }
 
     targets.forEach { (name, issuer) ->
@@ -134,6 +166,7 @@ class RedisFailureMeasurement(
                     val couponId = couponRepository.save(Coupon(name = "$name 전부터 ${mode.label} $r", totalQuantity = 100)).id!!
                     val baseUserId = userIdSeq.getAndAdd(1_000)
                     val timer = SegmentTimer()
+                    startRound()
                     fault.inject(mode)
                     // 32스레드가 한 건씩만 보낸다. 요청마다 타임아웃·재시도를 다 거치므로 1,000건이면 수 분이 걸린다
                     val run = RequestRunner.THREADS.run(BEFORE_REQUESTS, timed(timer) { i -> issuer.issue(couponId, baseUserId + i) })
@@ -148,14 +181,17 @@ class RedisFailureMeasurement(
                     val baseUserId = userIdSeq.getAndAdd(1_000)
                     val timer = SegmentTimer()
                     var outage: Future<*>? = null
+                    startRound()
                     val run = RequestRunner.THREADS.run(
                         1_000,
                         timed(timer) { i ->
                             if (i == TRIGGER_INDEX) {
                                 outage = faultExecutor.submit {
                                     fault.inject(mode)
+                                    circuitEvents += "${sinceRoundStart()}ms 장애 시작"
                                     Thread.sleep(TimeUnit.SECONDS.toMillis(OUTAGE_SECONDS))
                                     fault.restore()
+                                    circuitEvents += "${sinceRoundStart()}ms 장애 끝"
                                 }
                             }
                             issuer.issue(couponId, baseUserId + i)
@@ -174,6 +210,7 @@ class RedisFailureMeasurement(
                 val baseUserId = userIdSeq.getAndAdd(1_000)
                 val timer = SegmentTimer()
                 var flush: Future<*>? = null
+                startRound()
                 val run = RequestRunner.THREADS.run(
                     1_000,
                     timed(timer) { i ->

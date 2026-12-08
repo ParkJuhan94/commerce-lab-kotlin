@@ -36,6 +36,7 @@ class RedisStateLossTest(
     @Autowired private val couponRepository: CouponRepository,
     @Autowired private val couponIssueRepository: CouponIssueRepository,
     @Autowired private val luaIssuer: RedisLuaCouponIssuer,
+    @Autowired private val redisFallbackGuard: RedisFallbackGuard,
 ) : FunSpec({
 
     // 같은 컨텍스트를 쓰는 다른 테스트와 사용자 ID 대역을 겹치지 않게 둔다
@@ -51,7 +52,7 @@ class RedisStateLossTest(
             override fun <T : Any?> execute(action: TransactionCallback<T>): T =
                 super.execute(action).also { redisTemplate.delete(RedissonLockCouponIssuer.couponLockKey(couponId)) }
         }
-        val issuer = RedissonLockCouponIssuer(redissonClient, couponRepository, couponIssueRepository, losingLockTemplate)
+        val issuer = RedissonLockCouponIssuer(redissonClient, couponRepository, couponIssueRepository, losingLockTemplate, redisFallbackGuard)
 
         issuer.issue(couponId, userIdSeq.getAndIncrement()).shouldBeInstanceOf<IssueResult.Issued>()
         couponIssueRepository.countByCouponId(couponId) shouldBe 1L

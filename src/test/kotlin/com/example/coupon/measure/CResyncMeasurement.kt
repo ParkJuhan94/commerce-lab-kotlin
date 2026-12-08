@@ -7,6 +7,7 @@ import com.example.coupon.domain.CouponIssueRepository
 import com.example.coupon.domain.CouponRepository
 import com.example.coupon.issue.CouponIssueWriter
 import com.example.coupon.issue.IssueResult
+import com.example.coupon.issue.RedisFallbackGuard
 import com.example.coupon.issue.RedisLuaCouponIssuer
 import com.example.coupon.issue.RequestRunner
 import io.kotest.core.annotation.EnabledIf
@@ -47,6 +48,7 @@ class CResyncMeasurement(
     @Autowired private val couponIssueRepository: CouponIssueRepository,
     @Autowired private val issueWriter: CouponIssueWriter,
     @Autowired private val jdbcTemplate: JdbcTemplate,
+    @Autowired private val redisFallbackGuard: RedisFallbackGuard,
 ) : FunSpec({
 
     val userIdSeq = AtomicLong(60_000_000)
@@ -73,7 +75,7 @@ class CResyncMeasurement(
                 else -> call()
             }
         }
-        return RedisLuaCouponIssuer(template, couponRepository, repository, issueWriter.timed(timer))
+        return RedisLuaCouponIssuer(template, couponRepository, repository, issueWriter.timed(timer), redisFallbackGuard)
     }
 
     fun resetRedisStats() = redisTemplate.execute { it.serverCommands().resetConfigStats() }
