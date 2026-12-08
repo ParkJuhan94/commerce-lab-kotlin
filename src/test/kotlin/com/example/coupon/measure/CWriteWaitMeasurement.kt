@@ -41,6 +41,8 @@ import javax.sql.DataSource
  *   락 대기 시간(LOCK_TIME)을 읽는다. 8.0.28부터 LOCK_TIME에 InnoDB 행 락 대기가 들어가는지 Innodb_row_lock_time 증가분과 대조한다
  * - 나머지(쓰기 시간 - 풀 대기 - 서버 시간)는 앱·JDBC·네트워크 몫이다
  * 풀 크기만 다른 두 스펙(10·32)으로 돌려, 풀 대기를 없앴을 때 처리 시간이 줄어드는지 대기가 행 락으로 옮겨 갈 뿐인지 본다.
+ * 같은 문장 이력으로 행 락을 쥔 구간(UPDATE coupon이 락을 얻은 시점 ~ 같은 커넥션의 다음 COMMIT 끝)도 계산해,
+ * 100개 구간이 한 줄로 이어진 길이가 처리 시간의 하한인지 본다.
  */
 abstract class CWriteWaitMeasurement(
     poolSize: Int,
@@ -69,13 +71,17 @@ abstract class CWriteWaitMeasurement(
     fun appStatements(): List<ServerStatement> = asRoot { statement ->
         statement.executeQuery(
             """
-            SELECT COALESCE(h.DIGEST_TEXT, h.SQL_TEXT, h.EVENT_NAME), h.TIMER_WAIT, h.LOCK_TIME
+            SELECT COALESCE(h.DIGEST_TEXT, h.SQL_TEXT, h.EVENT_NAME), h.TIMER_WAIT, h.LOCK_TIME, h.THREAD_ID, h.EVENT_ID, h.TIMER_START, h.TIMER_END
             FROM performance_schema.events_statements_history_long h
             JOIN performance_schema.threads t ON t.THREAD_ID = h.THREAD_ID
             WHERE t.PROCESSLIST_USER = '${mysql.username}'
             """.trimIndent(),
         ).use { rows ->
-            buildList { while (rows.next()) add(ServerStatement(statementKind(rows.getString(1)), rows.getLong(2), rows.getLong(3))) }
+            buildList {
+                while (rows.next()) {
+                    add(ServerStatement(statementKind(rows.getString(1)), rows.getLong(2), rows.getLong(3), rows.getLong(4), rows.getLong(5), rows.getLong(6), rows.getLong(7)))
+                }
+            }
         }
     }
 
@@ -142,6 +148,7 @@ abstract class CWriteWaitMeasurement(
             val rowLockWaits = lockAfter.getValue("Innodb_row_lock_waits") - lockBefore.getValue("Innodb_row_lock_waits")
             val updateLockMs = byKind["UPDATE coupon"].orEmpty().sumOf { it.lockTimePs } / PS_PER_MS
             report.appendLine("  Innodb_row_lock_time 증가 ${rowLockMs}ms, 대기 ${rowLockWaits}회 (UPDATE coupon LOCK_TIME 합 %.1fms와 대조)".format(updateLockMs))
+            report.appendLine(rowLockHoldReport(statements, run.elapsedMillis))
 
             // 쓰기 한 건의 시간을 몫으로 나눈다. 서버 문장 중 쓰기 밖(첫 요청의 총수량 SELECT)은 몇 건뿐이라 함께 둔다
             val writeMs = timer.sumMillis("db:write")
@@ -196,8 +203,48 @@ class CWriteWaitPool32Measurement(
     @Autowired couponIssueRepository: CouponIssueRepository,
 ) : CWriteWaitMeasurement(32, mysql, dataSource, redisConnectionFactory, transactionManager, couponRepository, couponIssueRepository)
 
-/** 문장 이력 한 줄. 시간 단위는 performance_schema 그대로 피코초 */
-data class ServerStatement(val kind: String, val timerWaitPs: Long, val lockTimePs: Long)
+/** 문장 이력 한 줄. 시간 단위는 performance_schema 그대로 피코초(TIMER_START·TIMER_END는 서버 기동 기준 시각) */
+data class ServerStatement(
+    val kind: String,
+    val timerWaitPs: Long,
+    val lockTimePs: Long,
+    val threadId: Long,
+    val eventId: Long,
+    val timerStartPs: Long,
+    val timerEndPs: Long,
+)
+
+/**
+ * 행 락을 쥔 구간. 시작은 UPDATE coupon이 락을 얻은 시점(문장 시작 + LOCK_TIME), 끝은 같은 스레드(커넥션)의 다음 COMMIT이 끝난 시점이다.
+ * InnoDB는 커밋할 때 행 락을 풀므로 COMMIT 끝은 실제 해제보다 조금 늦을 수 있다(그만큼 구간이 길게 잡힌다).
+ */
+fun rowLockHolds(statements: List<ServerStatement>): List<LongRange> =
+    statements.groupBy { it.threadId }.values.flatMap { list ->
+        val ordered = list.sortedBy { it.eventId }
+        ordered.mapIndexedNotNull { i, s ->
+            if (s.kind != "UPDATE coupon") return@mapIndexedNotNull null
+            val commit = ordered.drop(i + 1).firstOrNull { it.kind == "COMMIT" || it.kind == "ROLLBACK" } ?: return@mapIndexedNotNull null
+            (s.timerStartPs + s.lockTimePs)..commit.timerEndPs
+        }
+    }.sortedBy { it.first }
+
+/** 구간 길이, 구간끼리 겹치는지, 앞 구간 끝 → 다음 구간 시작의 틈, 첫 구간 시작 ~ 마지막 구간 끝의 길이를 처리 시간과 견준다 */
+fun rowLockHoldReport(statements: List<ServerStatement>, elapsedMillis: Long): String {
+    val holds = rowLockHolds(statements)
+    if (holds.isEmpty()) return "  행 락 보유 구간: 없음"
+    val lengths = holds.map { it.last - it.first }.sorted()
+    val gaps = holds.zipWithNext { a, b -> b.first - a.last }.sorted()
+    val overlaps = gaps.count { it < 0 }
+    val spanPs = holds.last().last - holds.first().first
+    return listOf(
+        "  행 락 보유 구간 (UPDATE 락 획득 ~ COMMIT 끝, ${holds.size}개, 겹침 ${overlaps}건)",
+        "    구간 길이  합 %7.1fms  p50 %5.2f  p95 %5.2f  max %5.2f".format(lengths.sum() / 1e9, lengths.p(0.5), lengths.p(0.95), lengths.last() / 1e9),
+        "    넘겨받는 틈 합 %7.1fms  p50 %5.2f  p95 %5.2f  max %5.2f".format(gaps.sum() / 1e9, gaps.p(0.5), gaps.p(0.95), (gaps.lastOrNull() ?: 0) / 1e9),
+        "    첫 구간 시작 ~ 마지막 구간 끝 %.1fms (1,000명 처리 시간 ${elapsedMillis}ms의 %.0f%%), 그중 락을 쥔 시간 %.0f%%".format(
+            spanPs / 1e9, spanPs / 1e9 / elapsedMillis * 100, lengths.sum().toDouble() / spanPs * 100,
+        ),
+    ).joinToString("\n")
+}
 
 /** "UPDATE `coupon` SET ..." → "UPDATE coupon", "INSERT INTO `coupon_issue` ..." → "INSERT coupon_issue", "COMMIT" → "COMMIT" */
 fun statementKind(digest: String): String {
