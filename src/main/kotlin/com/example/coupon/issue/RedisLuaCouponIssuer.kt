@@ -3,7 +3,9 @@ package com.example.coupon.issue
 import com.example.coupon.domain.CouponIssue
 import com.example.coupon.domain.CouponIssueRepository
 import com.example.coupon.domain.CouponRepository
+import org.slf4j.LoggerFactory
 import org.springframework.core.io.ClassPathResource
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.core.script.RedisScript
 import org.springframework.data.repository.findByIdOrNull
@@ -21,11 +23,17 @@ import java.util.concurrent.ConcurrentHashMap
  * Redis와 DB는 한 트랜잭션으로 묶이지 않는다. Redis에 기록한 뒤 DB 저장이 실패하면 Set에서 그 사용자를 지워(보상)
  * 자리와 재시도 기회를 돌려준다. 보상까지 실패하거나 그 사이 앱이 죽으면 Redis에만 남은 자리가 생기는데,
  * 이때는 덜 발급되는 쪽으로 어긋난다. 초과 발급 쪽 어긋남은 DB의 조건부 UPDATE가 막는다(README "C 보상" 참고).
+ *
+ * Redis 데이터가 유실되면(페일오버 등) Set이 비어 이미 발급된 자리와 사용자를 잊는다. DB가 "이미 매진"이나
+ * "이미 받은 사용자"라고 답하면 Redis가 DB보다 뒤처졌다는 뜻이므로, 보상 대신 DB의 발급 사용자로 Set을 다시 채우고
+ * DB의 답(SoldOut·AlreadyIssued)을 돌려준다. 보상(SREM)만 하면 Set이 100에 다시 닿지 않아 매진 요청이 모두
+ * DB까지 내려가 예외로 끝난다(README "Redis 장애" 실측).
  */
 @Service
 class RedisLuaCouponIssuer(
     private val redisTemplate: StringRedisTemplate,
     private val couponRepository: CouponRepository,
+    private val couponIssueRepository: CouponIssueRepository,
     private val issueWriter: CouponIssueWriter,
 ) : CouponIssuer {
     override val strategy = IssueStrategy.C_REDIS_LUA
@@ -39,7 +47,7 @@ class RedisLuaCouponIssuer(
         val key = issuedUsersKey(couponId)
         val code = redisTemplate.execute(ISSUE_SCRIPT, listOf(key), userId.toString(), totalQuantity.toString())
         return when (code) {
-            ISSUED_CODE -> IssueResult.Issued(writeOrCompensate(key, couponId, userId))
+            ISSUED_CODE -> writeOrRecover(key, couponId, userId)
             ALREADY_ISSUED_CODE -> IssueResult.AlreadyIssued
             SOLD_OUT_CODE -> IssueResult.SoldOut
             else -> error("알 수 없는 발급 스크립트 결과: $code")
@@ -51,9 +59,17 @@ class RedisLuaCouponIssuer(
         totalQuantities[couponId]
             ?: couponRepository.findByIdOrNull(couponId)?.totalQuantity?.also { totalQuantities[couponId] = it }
 
-    private fun writeOrCompensate(key: String, couponId: Long, userId: Long): Long {
+    private fun writeOrRecover(key: String, couponId: Long, userId: Long): IssueResult {
         try {
-            return issueWriter.write(couponId, userId)
+            return IssueResult.Issued(issueWriter.write(couponId, userId))
+        } catch (e: SoldOutInDbException) {
+            // UPDATE가 INSERT보다 먼저라, 매진 뒤에는 이미 받은 사용자도 유니크 검사까지 가지 않고 여기로 온다
+            val dbUsers = resyncFromDb(key, couponId, userId)
+            return if (userId in dbUsers) IssueResult.AlreadyIssued else IssueResult.SoldOut
+        } catch (e: DataIntegrityViolationException) {
+            // (coupon_id, user_id) 유니크 위반: DB에는 이미 받은 사용자인데 Redis가 잊었다
+            resyncFromDb(key, couponId, userId)
+            return IssueResult.AlreadyIssued
         } catch (e: Exception) {
             // DB에 남지 않은 발급을 Redis에서도 지운다. 보상마저 실패하면 Redis에만 자리가 남는다(덜 발급되는 쪽)
             runCatching { redisTemplate.opsForSet().remove(key, userId.toString()) }
@@ -62,7 +78,26 @@ class RedisLuaCouponIssuer(
         }
     }
 
+    /**
+     * DB의 발급 사용자를 Set에 더하고, 이 요청의 사용자는 DB에 없으면 뺀다(스크립트 하나로 원자적으로).
+     * Set을 지우고 새로 만들지 않고 더하기만 하는 이유: 지금 Redis를 통과해 DB에 쓰는 중인 요청의 자리를 지우면
+     * 그 사이에 다른 요청이 또 통과한다. 그런 요청은 DB에 쓰이면 다음 재구성 때 들어오고, 실패하면 스스로 보상한다.
+     * 재구성이 동시에 여러 번 돌 수 있지만 결과는 같다(합집합). 쿠폰 수량만큼 사용자 ID를 읽으므로 수량이 크면 비싸다.
+     * 읽은 DB 발급 사용자를 돌려준다.
+     */
+    private fun resyncFromDb(key: String, couponId: Long, userId: Long): Set<Long> {
+        val dbUsers = couponIssueRepository.findUserIdsByCouponId(couponId).toSet()
+        val size = redisTemplate.execute(RESYNC_SCRIPT, listOf(key), userId.toString(), *dbUsers.map { it.toString() }.toTypedArray())
+        log.warn("Redis 발급 기록이 DB보다 뒤처져 DB에서 다시 채웠다: coupon={}, DB 발급 {}명, Redis Set {}명", couponId, dbUsers.size, size)
+        return dbUsers
+    }
+
     companion object {
+        private val log = LoggerFactory.getLogger(RedisLuaCouponIssuer::class.java)
+
+        private val RESYNC_SCRIPT: RedisScript<Long> =
+            RedisScript.of(ClassPathResource("scripts/resync-issued-users.lua"), Long::class.javaObjectType)
+
         private val ISSUE_SCRIPT: RedisScript<Long> =
             RedisScript.of(ClassPathResource("scripts/issue-coupon.lua"), Long::class.javaObjectType)
 
@@ -94,9 +129,10 @@ class TransactionalCouponIssueWriter(
 ) : CouponIssueWriter {
     override fun write(couponId: Long, userId: Long): Long =
         transactionTemplate.execute {
-            check(couponRepository.increaseIssuedCountIfAvailable(couponId) == 1) {
-                "Redis는 통과시켰지만 DB 수량이 이미 찼다(Redis와 DB 어긋남): $couponId"
-            }
+            if (couponRepository.increaseIssuedCountIfAvailable(couponId) != 1) throw SoldOutInDbException(couponId)
             couponIssueRepository.saveAndFlush(CouponIssue(coupon = couponRepository.getReferenceById(couponId), userId = userId)).id!!
         }
 }
+
+/** Redis는 통과시켰지만 DB 수량이 이미 찼다. Redis가 DB보다 뒤처졌다는 신호다(데이터 유실, 보상이 지운 자리 등) */
+class SoldOutInDbException(couponId: Long) : IllegalStateException("Redis는 통과시켰지만 DB 수량이 이미 찼다(Redis와 DB 어긋남): $couponId")

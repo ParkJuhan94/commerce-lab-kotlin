@@ -57,7 +57,7 @@ class RedisIssuerLatencyMeasurement(
         // 운영 빈과 같은 Writer를 쓰되, 트랜잭션 구간도 재려고 TransactionTemplate만 바꾼 인스턴스를 만든다
         check(issueWriter is TransactionalCouponIssueWriter)
         val writer = TransactionalCouponIssueWriter(couponRepository, couponIssueRepository, TimedTransactionTemplate(transactionManager, timer))
-        return RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, writer.timed(timer))
+        return RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, couponIssueRepository, writer.timed(timer))
     }
 
     fun resetRedisStats() = redisTemplate.execute { it.serverCommands().resetConfigStats() }

@@ -28,4 +28,8 @@ interface CouponIssueRepository : JpaRepository<CouponIssue, Long> {
     fun countByCouponId(couponId: Long): Long
 
     fun existsByCouponIdAndUserId(couponId: Long, userId: Long): Boolean
+
+    /** C: Redis 발급 기록이 유실됐을 때 DB에서 다시 채우는 데 쓴다 */
+    @Query("select ci.userId from CouponIssue ci where ci.coupon.id = :couponId")
+    fun findUserIdsByCouponId(couponId: Long): List<Long>
 }
