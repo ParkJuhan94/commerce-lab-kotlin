@@ -99,7 +99,7 @@ private fun RLock.timed(timer: SegmentTimer): RLock {
     }
 }
 
-private inline fun <reified T : Any> proxy(target: T, crossinline handler: (method: String, args: Array<Any?>, call: () -> Any?) -> Any?): T =
+internal inline fun <reified T : Any> proxy(target: T, crossinline handler: (method: String, args: Array<Any?>, call: () -> Any?) -> Any?): T =
     Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, rawArgs ->
         val args = rawArgs ?: emptyArray()
         handler(method.name, args) {
