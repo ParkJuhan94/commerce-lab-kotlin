@@ -70,7 +70,7 @@ class CouponIssueCompensationTest(
 
     fun issuerFailingWhen(shouldFail: (Int) -> Boolean): Pair<RedisLuaCouponIssuer, FailingCouponIssueWriter> {
         val writer = FailingCouponIssueWriter(issueWriter, transactionTemplate, shouldFail)
-        return RedisLuaCouponIssuer(redisTemplate, couponRepository, writer) to writer
+        return RedisLuaCouponIssuer(redisTemplate, couponRepository, couponIssueRepository, writer) to writer
     }
 
     fun redisIssuedCount(couponId: Long): Long = redisTemplate.opsForSet().size(RedisLuaCouponIssuer.issuedUsersKey(couponId)) ?: 0

@@ -109,7 +109,7 @@ abstract class CWriteWaitMeasurement(
             val timedWriter = CouponIssueWriter { couponId, userId ->
                 timer.time("db:write") { PoolAcquireTracker.duringWrite { writer.write(couponId, userId) } }
             }
-            val issuer = RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, timedWriter)
+            val issuer = RedisLuaCouponIssuer(timedStringRedisTemplate(redisConnectionFactory, timer), couponRepository, couponIssueRepository, timedWriter)
             val couponId = couponRepository.save(Coupon(name = "$label 쓰기 대기 측정 $round", totalQuantity = 100)).id!!
             val baseUserId = userIdSeq.getAndAdd(1_000)
 
