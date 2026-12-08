@@ -40,6 +40,8 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-testcontainers")
     testImplementation("org.testcontainers:testcontainers-junit-jupiter")
     testImplementation("org.testcontainers:testcontainers-mysql")
+    // Redis 장애 측정: 앱과 Redis 사이에 프록시를 두고 연결 끊김·응답 없음을 주입한다(RedisFailureMeasurement)
+    testImplementation("org.testcontainers:testcontainers-toxiproxy")
     testImplementation("io.kotest:kotest-runner-junit5:6.0.0")
     testImplementation("io.kotest:kotest-assertions-core:6.0.0")
     testImplementation("io.kotest:kotest-extensions-spring:6.0.0")
