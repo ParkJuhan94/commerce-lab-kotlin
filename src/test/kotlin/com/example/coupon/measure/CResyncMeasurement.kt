@@ -67,7 +67,11 @@ class CResyncMeasurement(
             )
         }
         val repository = proxy(couponIssueRepository) { method, _, call ->
-            if (method == "findUserIdsByCouponId") timer.time("db:resync-read") { call() } else call()
+            when (method) {
+                "findUserIdsByCouponId" -> timer.time("db:resync-read") { call() }
+                "existsByCouponIdAndUserId" -> timer.time("db:exists") { call() }
+                else -> call()
+            }
         }
         return RedisLuaCouponIssuer(template, couponRepository, repository, issueWriter.timed(timer))
     }
