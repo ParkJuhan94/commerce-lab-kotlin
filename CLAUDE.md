@@ -1,6 +1,9 @@
 # coupon-issue-kotlin
 
-진행 상황·실측 결과·설계 결정의 원본은 `README.md`("진행 상황", "결과", "A0에서 만난 함정", "A2 중복 확인 위치", "설계 메모")다. 여기에는 다시 쓰지 않는다.
+진행 상황·실측 결과·설계 결정의 원본은 Obsidian vault `~/vault/3. projects/coupon-issue-kotlin/`(입구 `⭐️ 쿠폰 발급 실습 목차.md`, 주제별 문서 6개)다. 여기에는 다시 쓰지 않는다.
+
+- `README.md`는 이력서·포트폴리오용 요약(요구사항·방식별 비교표·핵심 발견·API·실행)만 둔다(2026-12-08 436줄 → 94줄). 새 측정은 vault 주제 문서에 먼저 쓰고, README에는 비교표나 핵심 발견의 결론이 바뀔 때만 반영한다
+- 아래 옛 작업 기록의 `README "절 이름"` 포인터는 같은 이름의 절을 vault 주제 문서로 옮겼다는 뜻이다(목차의 "한눈에 보기"에서 찾는다)
 
 - 빌드·테스트: `JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew test` (Docker 필요, Testcontainers MySQL 8.4). 측정 재실행은 `--rerun-tasks`
 - 새 발급 방식 = `IssueStrategy` 항목 + `CouponIssuer` 구현체(`@Service`) 추가 → `CouponIssueConsistencyTest`가 자동으로 돈다
@@ -127,3 +130,14 @@
 **다음 작업**
 - PR 머지(사용자 판단)
 - 미확인: 다운 중 빨리 실패시키기(타임아웃·서킷 브레이커), 인스턴스 여럿일 때 재구성 겹침, C가 응답 없음에서 B보다 오래 기다린 이유
+
+### 2026-12-08 - README 축소, 상세는 vault로
+**변경 사항**
+- README를 요구사항·방식별 비교표·핵심 발견 6개·API·실행으로 줄이고, 진행 상황·회차별 수치·선택 기준 표·설계 메모는 vault `3. projects/coupon-issue-kotlin/`(목차 + 주제별 문서 6개)로 원문 그대로 옮김
+
+**결정 사항**
+- README 범위는 "비교표 + 핵심 발견", vault는 handsup처럼 목차 + 주제별 문서(사용자 선택). vault는 비공개라 README만 읽어도 이해되게 쓰고 vault 링크는 넣지 않음
+
+**다음 작업**
+- PR 머지(사용자 판단)
+- 미확인 목록은 vault 목차 "미확인"이 원본
