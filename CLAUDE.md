@@ -8,7 +8,7 @@
 - 아래 옛 작업 기록의 `README "절 이름"` 포인터는 같은 이름의 절을 vault 주제 문서로 옮겼다는 뜻이다(목차의 "한눈에 보기"에서 찾는다)
 
 - 빌드·테스트: `JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew test` (Docker 필요, Testcontainers MySQL 8.4). 측정 재실행은 `--rerun-tasks`
-- 모듈: `commerce-domain`(엔티티·규칙) · `commerce-api`(주문 앱, MySQL만) · `labs/coupon-issue`(발급 비교 앱, Redis·Exposed는 여기만). 패키지는 `com.example.commerce.*`
+- 모듈: `commerce-domain`(엔티티·규칙) · `commerce-application`(주문·아웃박스·릴레이·원장 유스케이스, 테스트 도구는 testFixtures) · `commerce-api`(주문 앱, MySQL만) · `commerce-batch`(자동확정·정산·지급 Job) · `labs/coupon-issue`(발급 비교 앱, Redis·Exposed는 여기만). 패키지는 `com.example.commerce.*`
 - 새 발급 방식 = `IssueStrategy` 항목 + `CouponIssuer` 구현체(`@Service`) 추가 → `CouponIssueConsistencyTest`가 자동으로 돈다
 
 ## 작업 기록
@@ -183,3 +183,18 @@
 **다음 작업**
 - PR 머지(사용자 판단) → PR3 `dailySettlementJob`·이월·대사 Step·자동확정 Job
 - 미확인: 릴레이 처리량(행당 트랜잭션), 한 행이 계속 실패할 때 알림, 처리한 아웃박스 행 보관 기간
+
+### 2026-12-10 - 정산 PR3(일 정산 Batch·이월·대사·자동확정·모의 지급)
+**변경 사항**
+- `commerce-application` 모듈로 `OrderService`·`OrderEventOutbox`·`OutboxRelay`·`SettlementLedgerRecorder`를 옮기고(패키지·내용 그대로), 테스트 도구 3개는 그 모듈의 testFixtures로
+- `commerce-batch`: `purchaseAutoConfirmJob`·`dailySettlementJob`(판매자 chunk + 대사 Step)·`settlementPayoutJob`, 도메인 `Settlement`·`SellerCarryOver`·`BusinessCalendar`·`Order.confirmPending` (근거·수치는 vault `9. 일 정산 Batch와 이월·대사 (정산 PR3) ★★★.md`)
+
+**결정 사항**
+- 이월은 전용 테이블, 공용 유스케이스는 application 모듈, 공휴일은 코드 상수(2026~2027), 대사 불일치는 Step 실패, 모의 지급 Job까지, 실행은 Job 하나 돌리고 종료(전부 사용자 선택)
+- 릴레이·원장 기록도 application으로(batch 테스트가 주문부터 정산까지 태우려고), 테스트 도구는 testFixtures(사용자 선택)
+- Job 파라미터 날짜는 필수(기본값 없음). 같은 날짜를 다시 돌리려면 `run` 같은 식별 파라미터를 더한다
+- 자동확정 기준은 `paid_at < (D − N + 1)일 0시`(끝 시각을 23:59:59.999…로 잡으면 DATETIME(6)에서 반올림될 수 있어 미만 비교)
+
+**다음 작업**
+- PR 머지(사용자 판단) → PR4 월별·판매자별 정산 집계 조회 API(QueryDSL 호환 스파이크부터)
+- 미확인: 판매자 1만·원장 100만 건 처리 시간(PR5), 날짜를 거꾸로 돌렸을 때(D+1 뒤 D) 이월 순서, 공휴일 음력 날짜 공식 발표와 대조

@@ -4,15 +4,17 @@
 
 - 쿠폰 발급 동시성(`labs/coupon-issue`): A0 동기화 없음(대조군) · A1 비관적 락 · A2 조건부 UPDATE(JPA, Exposed DSL) · B Redisson 분산락 · C Redis Lua 원자 연산
 - 주문(`commerce-api`, 진행 중): 여러 판매자 장바구니 주문, 모의 결제, 항목 수량 단위 부분 환불, 구매확정, 쿠폰 할인 부담 주체(플랫폼·판매자)와 장바구니 쿠폰 안분
-- 정산(진행 중): 트랜잭셔널 아웃박스 → 폴링 릴레이 → 정산 원장(요율 복사, 수수료 절사·누적 환급). 다음 단계는 일 정산 Batch입니다
-- 기술: Kotlin 2.3.21, Spring Boot 4.1.3, JPA·Exposed 1.6.1, MySQL 8.4, Redis 7.4(Redisson 4.8.0, Lua), Kotest 6·MockK, Testcontainers·Toxiproxy
+- 정산(진행 중): 트랜잭셔널 아웃박스 → 폴링 릴레이 → 정산 원장(요율 복사, 수수료 절사·누적 환급) → 일 정산 Batch(판매자 chunk, 이월, 대사 Step, 재실행 멱등)와 자동확정·모의 지급 Job. 다음 단계는 월별 정산 집계 조회입니다
+- 기술: Kotlin 2.3.21, Spring Boot 4.1.3, Spring Batch 6, JPA·Exposed 1.6.1, MySQL 8.4, Redis 7.4(Redisson 4.8.0, Lua), Kotest 6·MockK, Testcontainers·Toxiproxy
 
 ## 모듈
 
 | 모듈 | 내용 |
 |---|---|
-| `commerce-domain` | 판매자·카테고리·상품·쿠폰·주문·정산 원장 엔티티와 규칙(JPA) |
-| `commerce-api` | 주문 API와 아웃박스 릴레이 실행 앱. MySQL만 씁니다 |
+| `commerce-domain` | 판매자·카테고리·상품·쿠폰·주문·정산 원장·정산 엔티티와 규칙(JPA) |
+| `commerce-application` | 주문 서비스·아웃박스·릴레이·원장 기록 유스케이스. 아래 두 실행 앱이 함께 씁니다 |
+| `commerce-api` | 주문 API와 아웃박스 릴레이 스케줄 실행 앱. MySQL만 씁니다 |
+| `commerce-batch` | 자동확정·일 정산·모의 지급 Job. Job 하나를 돌리고 종료 코드와 함께 끝납니다(스케줄은 앱 밖 cron) |
 | `labs/coupon-issue` | 선착순 쿠폰 발급 동시성 비교 앱. Redis·Exposed 의존성은 이 모듈에만 둡니다 |
 
 ## 쿠폰 발급: 요구사항
@@ -121,6 +123,22 @@
 
 테스트에서 아웃박스를 처음부터 다시 전달해도 원장은 한 줄도 바뀌지 않았고, 환불·구매확정을 무작위로 섞은 주문 20건에서 "구매자 순결제 + 플랫폼 부담 할인 = 판매자 몫 + 수수료"가 맞았습니다.
 
+## 일 정산 Batch
+
+| Job (파라미터) | 하는 일 |
+|---|---|
+| `purchaseAutoConfirmJob` (`confirmDate`) | 결제일 + 7일이 된 주문의 미확정 항목을 확정하고 아웃박스에 남깁니다. 주문 행 락을 잡아 사용자 확정·환불과 겹쳐도 한 번만 확정됩니다 |
+| `dailySettlementJob` (`settlementDate` D) | 정산 가능일 ≤ D−1이면서 아직 정산 안 된 원장을 판매자별로 묶습니다. chunk = 판매자, Reader는 `JdbcPagingItemReader`(정렬 키 `seller_id`). 마지막 대사 Step이 정산 합계와 원장 합계를 다시 더해 보고, 어긋나면 Job을 실패시킵니다 |
+| `settlementPayoutJob` (`payoutDate`) | 입금 예정일(정산일 + 2영업일, 주말·공휴일 제외)이 된 정산을 모의 지급(PAID)합니다 |
+
+| 규칙 | 결정 |
+|---|---|
+| 애그리거트 | 정산(판매자 × 정산일)은 합계만 갖고 원장이 `settlement_id`로 정산을 가리킵니다. 그래서 "정산 합계 = 원장 합계"는 애그리거트 밖(대사 Step)에서 확인합니다 |
+| 음수 정산 | 지급 0원, 모자란 금액은 이월 테이블에 남기고 다음 정산에서 한 번만 뺍니다. 지급한 정산은 바꾸지 않고 그 뒤 반품은 반품한 날의 정산에서 상계합니다 |
+| 재실행·restart | `(seller_id, settlement_date)` 유니크, 이미 정산된 판매자는 건너뛰고 묶인 원장은 다시 읽지 않습니다. 중간에 실패하면 커밋된 판매자 뒤부터 이어서 읽습니다 |
+
+테스트에서 같은 날 Job을 다시 돌려도 정산은 늘지 않았고, 대사가 어긋난 장면은 실패로 끝난 뒤 고치고 restart하면 대사 Step만 다시 돌았습니다. 무작위로 한 달(주문 15건, 정산 46건, 이월 17건)을 돌린 장면에서 원장이 전부 한 번씩 정산됐고 "구매자 순결제 + 플랫폼 부담 할인 = 판매자 지급 + 수수료 − 미회수 이월금"이 맞았습니다.
+
 ## 주문 API
 
 인증이 없는 실습이라 `userId`를 본문으로 받습니다. 규칙 위반은 `{"code": ..., "message": ...}`로 답하고, 남의 주문은 없는 주문처럼 404로 답합니다.
@@ -138,6 +156,10 @@ Docker가 필요합니다(Testcontainers가 MySQL과 Redis를 띄웁니다).
 
 ```bash
 ./gradlew test
+
+# 정산 배치: Job 하나를 돌리고 끝난다(같은 날짜를 다시 돌리려면 run=2 같은 파라미터를 더한다)
+./gradlew :commerce-batch:bootJar
+java -jar commerce-batch/build/libs/commerce-batch-0.0.1-SNAPSHOT.jar --spring.batch.job.name=dailySettlementJob settlementDate=2026-12-11,java.time.LocalDate
 
 # 측정 스펙(A0 데드락 분류, B·C 구간별 시간, C 쓰기 대기·행 락 구간, 러너 비교, Redis 장애, C 재구성 비용). -Pmeasure를 줄 때만 돌고 결과는 build/measure/에 남는다
 ./gradlew :coupon-issue:test -Pmeasure --tests 'com.example.commerce.coupon.measure.*'
