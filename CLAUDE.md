@@ -170,3 +170,16 @@
 
 **다음 작업**
 - PR 머지(사용자 판단) → PR2 아웃박스·폴링 릴레이·정산 원장
+
+### 2026-12-10 - 정산 PR2(아웃박스·폴링 릴레이·정산 원장)
+**변경 사항**
+- `Order`의 pay·refund·confirm이 이벤트를 돌려주고 `OrderService`가 같은 트랜잭션에서 `outbox_event`에 남김, `OutboxRelay`가 `settlement_ledger_entry`로 옮겨 씀 (근거·수치는 vault `8. 아웃박스와 정산 원장 (정산 PR2) ★★★.md`)
+
+**결정 사항**
+- 구매확정은 원장 `settleable_date` 칸을 한 번 채우는 방식, 확정 전에 전부 환불한 항목은 마지막 환불일에 0원으로 정산 가능, 아웃박스는 서비스가 명시 저장(`MANDATORY`), 릴레이는 `GET_LOCK` + 실패한 행에서 멈춤(전부 사용자 선택)
+- 유니크는 `(event_id, order_item_id)`(결제 이벤트 하나가 항목마다 한 줄), 요율은 릴레이가 원장에 쓸 때 카테고리에서 복사, 환불은 판매 때 요율
+- 테스트는 `commerce.outbox.relay.enabled=false`로 스케줄러를 끄고 `relayOnce()`를 직접 부른다(켜 두면 테스트 종료 때 `create-drop`과 겹쳐 오류 로그)
+
+**다음 작업**
+- PR 머지(사용자 판단) → PR3 `dailySettlementJob`·이월·대사 Step·자동확정 Job
+- 미확인: 릴레이 처리량(행당 트랜잭션), 한 행이 계속 실패할 때 알림, 처리한 아웃박스 행 보관 기간
