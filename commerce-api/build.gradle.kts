@@ -4,12 +4,13 @@ plugins {
 }
 
 dependencies {
-    implementation(project(":commerce-domain"))
+    implementation(project(":commerce-application"))
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("tools.jackson.module:jackson-module-kotlin")
     runtimeOnly("com.mysql:mysql-connector-j")
 
+    testImplementation(testFixtures(project(":commerce-application")))
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
     testImplementation("org.springframework.boot:spring-boot-testcontainers")
