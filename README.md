@@ -1,11 +1,20 @@
-# coupon-issue-kotlin
+# commerce-lab-kotlin
 
-선착순 쿠폰 발급의 동시성 제어 방식을 Kotlin + Spring Boot로 구현하고, 같은 정합성 테스트와 측정으로 비교하는 개인 실습 레포입니다.
+오픈마켓 커머스에서 돈과 수량이 어긋나기 쉬운 곳을 Kotlin + Spring Boot로 구현하고, 테스트와 측정으로 확인하는 개인 실습 레포입니다. 선착순 쿠폰 발급 비교로 시작해 주문·정산으로 넓히는 중이며, 2026-12-10 `coupon-issue-kotlin`에서 이름을 바꿨습니다.
 
-- 방식: A0 동기화 없음(대조군) · A1 비관적 락 · A2 조건부 UPDATE(JPA, Exposed DSL) · B Redisson 분산락 · C Redis Lua 원자 연산
+- 쿠폰 발급 동시성(`labs/coupon-issue`): A0 동기화 없음(대조군) · A1 비관적 락 · A2 조건부 UPDATE(JPA, Exposed DSL) · B Redisson 분산락 · C Redis Lua 원자 연산
+- 주문(`commerce-api`, 진행 중): 여러 판매자 장바구니 주문, 모의 결제, 항목 수량 단위 부분 환불, 구매확정, 쿠폰 할인 부담 주체(플랫폼·판매자)와 장바구니 쿠폰 안분. 다음 단계는 아웃박스 → 정산 원장 → 일 정산 Batch입니다
 - 기술: Kotlin 2.3.21, Spring Boot 4.1.3, JPA·Exposed 1.6.1, MySQL 8.4, Redis 7.4(Redisson 4.8.0, Lua), Kotest 6·MockK, Testcontainers·Toxiproxy
 
-## 요구사항
+## 모듈
+
+| 모듈 | 내용 |
+|---|---|
+| `commerce-domain` | 판매자·카테고리·상품·쿠폰·주문 엔티티와 규칙(JPA) |
+| `commerce-api` | 주문 API 실행 앱. MySQL만 씁니다 |
+| `labs/coupon-issue` | 선착순 쿠폰 발급 동시성 비교 앱. Redis·Exposed 의존성은 이 모듈에만 둡니다 |
+
+## 쿠폰 발급: 요구사항
 
 정해진 수량, 1인 1매, 매진 시 종료. 모든 방식에 같은 테스트를 적용합니다.
 
@@ -85,6 +94,30 @@
 
 발급 결과는 `sealed interface`라 컨트롤러의 `when`이 갈래를 빠뜨리면 컴파일 오류가 납니다. API가 쓰는 발급 방식은 `coupon.issue.strategy` 설정(기본 `C_REDIS_LUA`)으로 고르고, 일부러 틀리게 만든 방식(A0·B 잘못된 순서)은 API 요청으로 고를 수 없습니다.
 
+## 주문: 금액 규칙
+
+| 규칙 | 결정 |
+|---|---|
+| 할인 순서 | 상품 쿠폰을 그 항목 판매가에 먼저 적용하고, 남은 금액 합에 장바구니 쿠폰을 적용합니다 |
+| 할인 부담 | 장바구니 쿠폰은 플랫폼만 부담합니다. 판매자 부담 할인은 그 판매자 항목에 쓰는 상품 쿠폰으로만 줍니다 |
+| 장바구니 쿠폰 안분 | 항목 금액 비례, 원 미만 버림, 남은 원은 금액이 가장 큰 항목에(같으면 앞 항목). 그 항목 금액을 넘는 몫은 다음으로 큰 항목에 넘깁니다 |
+| 정산 기준금액 | 판매가 − 판매자 부담 할인. 플랫폼 부담 할인은 빼지 않고 플랫폼 비용으로 봅니다 |
+| 부분 환불 | 수량 단위. 금액은 `floor(결제액 × 누적 환불 수량 / 수량) − 이미 환불한 금액`이라 전부 환불하면 결제액이 원 단위까지 돌아옵니다 |
+| 구매확정 | 항목마다 한 번. 확정한 항목도 환불(반품)할 수 있고, 주문을 전부 환불하면 쓴 쿠폰을 돌려줍니다 |
+
+같은 주문의 결제·환불·구매확정은 주문 행을 비관적 락으로 잡고 처리하고, 쿠폰 사용은 "안 쓴 본인 쿠폰"일 때만 바꾸는 조건부 UPDATE로 표시합니다. 동시성 테스트에서 수량 3개 항목에 1개씩 환불 10건 → 3건 성공, 구매확정 10건 → 1건, 같은 쿠폰으로 주문 10건 → 1건이었습니다.
+
+## 주문 API
+
+인증이 없는 실습이라 `userId`를 본문으로 받습니다. 규칙 위반은 `{"code": ..., "message": ...}`로 답하고, 남의 주문은 없는 주문처럼 404로 답합니다.
+
+| API | 본문 | 결과 |
+|---|---|---|
+| `POST /orders` | `userId`, `items[{productId, quantity, couponIssueId?}]`, `cartCouponIssueId?` | 201, 결제 대기 주문(항목별 할인·결제액) |
+| `POST /orders/{id}/payment` | `userId`, `amount` | 모의 결제 승인. 금액이 다르면 409 `PAYMENT_AMOUNT_MISMATCH` |
+| `POST /orders/{id}/items/{itemId}/refunds` | `userId`, `quantity` | 환불액. 남은 수량을 넘으면 409 `REFUND_QUANTITY_EXCEEDED` |
+| `POST /orders/{id}/items/{itemId}/confirmation` | `userId` | 구매확정. 두 번째는 409 `ALREADY_CONFIRMED` |
+
 ## 실행
 
 Docker가 필요합니다(Testcontainers가 MySQL과 Redis를 띄웁니다).
@@ -93,8 +126,8 @@ Docker가 필요합니다(Testcontainers가 MySQL과 Redis를 띄웁니다).
 ./gradlew test
 
 # 측정 스펙(A0 데드락 분류, B·C 구간별 시간, C 쓰기 대기·행 락 구간, 러너 비교, Redis 장애, C 재구성 비용). -Pmeasure를 줄 때만 돌고 결과는 build/measure/에 남는다
-./gradlew test -Pmeasure --tests 'com.example.coupon.measure.*'
+./gradlew :coupon-issue:test -Pmeasure --tests 'com.example.commerce.coupon.measure.*'
 ```
 
 - 발급 방식은 `IssueStrategy` 항목과 `CouponIssuer` 구현체(`@Service`)로 하나씩 추가합니다. 정합성 테스트(`CouponIssueConsistencyTest`)는 등록된 구현체 전부에 같은 시나리오를 돌립니다
-- 측정 스펙은 `src/test/kotlin/com/example/coupon/measure/`에 있습니다
+- 측정 스펙은 `labs/coupon-issue/src/test/kotlin/com/example/commerce/coupon/measure/`에 있습니다
