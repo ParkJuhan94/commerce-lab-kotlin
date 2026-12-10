@@ -74,26 +74,55 @@ class Order private constructor(
     /** 이 주문에 쓴 쿠폰 발급 ID 전부(장바구니 + 상품) */
     val usedCouponIssueIds: List<Long> get() = listOfNotNull(cartCouponIssueId) + itemList.mapNotNull { it.productCouponIssueId }
 
-    /** 모의 결제 승인. PG 대신 금액만 대조한다(결제 요청 금액이 주문 금액과 다르면 승인하지 않는다) */
-    fun pay(amount: Long, now: LocalDateTime) {
+    /**
+     * 모의 결제 승인. PG 대신 금액만 대조한다(결제 요청 금액이 주문 금액과 다르면 승인하지 않는다).
+     * 상태를 바꾼 메서드는 바깥에 알릴 사실([OrderEvent])을 돌려주고, 서비스가 같은 트랜잭션에서 아웃박스에 남긴다.
+     */
+    fun pay(amount: Long, now: LocalDateTime): PaymentCompleted {
         if (status != OrderStatus.PENDING_PAYMENT) fail(CommerceError.INVALID_ORDER_STATUS, "결제 대기 주문이 아니다: $status")
         if (amount != paymentAmount) fail(CommerceError.PAYMENT_AMOUNT_MISMATCH, "결제 금액 $amount ≠ 주문 금액 $paymentAmount")
         status = OrderStatus.PAID
         paidAt = now
+        return PaymentCompleted(
+            orderId = id!!,
+            occurredAt = now,
+            items = itemList.map {
+                PaymentCompleted.Item(
+                    orderItemId = it.id!!,
+                    sellerId = it.sellerId,
+                    categoryId = it.categoryId,
+                    settlementBaseAmount = it.settlementBaseAmount,
+                    paidAmount = it.paidAmount,
+                )
+            },
+        )
     }
 
     /** 항목 [orderItemId]를 [quantity]개 환불한다. 모든 항목이 전부 환불되면 주문이 REFUNDED가 된다 */
-    fun refund(orderItemId: Long, quantity: Int): ItemRefund {
+    fun refund(orderItemId: Long, quantity: Int, now: LocalDateTime): ItemRefund {
         if (status != OrderStatus.PAID) fail(CommerceError.INVALID_ORDER_STATUS, "결제 완료 주문만 환불할 수 있다: $status")
-        val refund = item(orderItemId).refund(quantity)
+        val item = item(orderItemId)
+        val amounts = item.refund(quantity)
         if (itemList.all { it.isFullyRefunded }) status = OrderStatus.REFUNDED
-        return refund
+        return ItemRefund(
+            orderId = id!!,
+            orderItemId = orderItemId,
+            sellerId = item.sellerId,
+            quantity = quantity,
+            refundAmount = amounts.amount,
+            refundedBaseAmount = amounts.baseAmount,
+            itemConfirmed = item.isConfirmed,
+            itemFullyRefunded = item.isFullyRefunded,
+            occurredAt = now,
+        )
     }
 
     /** 항목 [orderItemId]를 구매확정한다(수동). 결제 7일 뒤 자동확정은 PR3의 Job이 같은 메서드를 부른다 */
-    fun confirm(orderItemId: Long, now: LocalDateTime) {
+    fun confirm(orderItemId: Long, now: LocalDateTime): ItemConfirmed {
         if (status != OrderStatus.PAID) fail(CommerceError.INVALID_ORDER_STATUS, "결제 완료 주문만 구매확정할 수 있다: $status")
-        item(orderItemId).confirm(now)
+        val item = item(orderItemId)
+        item.confirm(now)
+        return ItemConfirmed(orderId = id!!, orderItemId = orderItemId, sellerId = item.sellerId, occurredAt = now)
     }
 
     private fun item(orderItemId: Long): OrderItem =

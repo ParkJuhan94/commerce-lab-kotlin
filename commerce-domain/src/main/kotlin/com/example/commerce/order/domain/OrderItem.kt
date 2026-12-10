@@ -110,9 +110,9 @@ class OrderItem(
      * 회차마다 따로 버리면 원 단위 오차가 쌓이지만, 누적으로 계산하면 전부 환불했을 때 결제액이 정확히 돌아온다.
      * 정산 기준금액도 같은 방식으로 나눈다. 플랫폼 부담 할인의 환급분은 (기준금액 환불 − 결제액 환불)로 정해져
      * 돈 항등식(구매자 결제 + 플랫폼 할인 = 정산 기준금액)이 환불 뒤에도 원 단위로 맞는다.
-     * 구매확정한 항목도 환불할 수 있다(반품). 이미 정산됐다면 정산 쪽이 환불한 날의 정산에서 상계한다(PR2~3).
+     * 구매확정한 항목도 환불할 수 있다(반품). 이미 정산됐다면 정산 쪽이 환불한 날의 정산에서 상계한다.
      */
-    internal fun refund(count: Int): ItemRefund {
+    internal fun refund(count: Int): RefundAmounts {
         if (count < 1) fail(CommerceError.INVALID_REQUEST, "환불 수량은 1 이상이어야 한다: $count")
         val cumulative = refundedQuantity + count
         if (cumulative > quantity) {
@@ -123,7 +123,7 @@ class OrderItem(
         refundedQuantity = cumulative
         refundedAmount += amount
         refundedBaseAmount += baseAmount
-        return ItemRefund(orderItemId = id!!, quantity = count, refundAmount = amount, refundedBaseAmount = baseAmount)
+        return RefundAmounts(amount = amount, baseAmount = baseAmount)
     }
 
     internal fun confirm(now: LocalDateTime) {
@@ -133,10 +133,5 @@ class OrderItem(
     }
 }
 
-/** 환불 한 번의 결과. PR2에서 ITEM_REFUNDED 이벤트의 내용이 된다 */
-data class ItemRefund(
-    val orderItemId: Long,
-    val quantity: Int,
-    val refundAmount: Long,
-    val refundedBaseAmount: Long,
-)
+/** 환불 한 번에 돌려준 결제액과 정산 기준금액. Order가 [ItemRefund] 이벤트로 감싼다 */
+internal data class RefundAmounts(val amount: Long, val baseAmount: Long)

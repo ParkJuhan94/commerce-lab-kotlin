@@ -19,8 +19,11 @@ private const val SELLER_B = 2L
 
 private fun product(id: Long, sellerId: Long, price: Long) = Product(sellerId = sellerId, categoryId = 1, name = "상품$id", price = price).apply { this.id = id }
 
-/** 단위 테스트라 DB가 id를 채우지 않으므로 항목 id를 순서대로 붙인다 */
-private fun Order.withItemIds(): Order = apply { items.forEachIndexed { i, item -> item.id = i + 1L } }
+/** 단위 테스트라 DB가 id를 채우지 않으므로 주문 id와 항목 id를 붙인다 */
+private fun Order.withItemIds(): Order = apply {
+    id = 100
+    items.forEachIndexed { i, item -> item.id = i + 1L }
+}
 
 private fun shouldFailWith(error: CommerceError, block: () -> Unit) {
     shouldThrow<CommerceException>(block).error shouldBe error
@@ -91,7 +94,7 @@ class OrderTest : FunSpec({
     test("결제 전에는 환불·구매확정을 할 수 없다") {
         val order = sampleOrder()
 
-        shouldFailWith(CommerceError.INVALID_ORDER_STATUS) { order.refund(1, 1) }
+        shouldFailWith(CommerceError.INVALID_ORDER_STATUS) { order.refund(1, 1, NOW) }
         shouldFailWith(CommerceError.INVALID_ORDER_STATUS) { order.confirm(1, NOW) }
     }
 
@@ -105,7 +108,7 @@ class OrderTest : FunSpec({
         ).withItemIds()
         order.pay(2_000, NOW)
 
-        val refunds = List(3) { order.refund(1, 1) }
+        val refunds = List(3) { order.refund(1, 1, NOW) }
 
         refunds.map { it.refundAmount } shouldBe listOf(666L, 667L, 667L)
         refunds.map { it.refundedBaseAmount } shouldBe listOf(1_000L, 1_000L, 1_000L)
@@ -117,8 +120,8 @@ class OrderTest : FunSpec({
     test("환불 수량이 남은 수량을 넘으면 거절한다") {
         val order = sampleOrder().apply { pay(102_000, NOW) }
 
-        order.refund(3, 2)
-        shouldFailWith(CommerceError.REFUND_QUANTITY_EXCEEDED) { order.refund(3, 2) }
+        order.refund(3, 2, NOW)
+        shouldFailWith(CommerceError.REFUND_QUANTITY_EXCEEDED) { order.refund(3, 2, NOW) }
         order.items[2].refundedQuantity shouldBe 2
     }
 
@@ -127,13 +130,13 @@ class OrderTest : FunSpec({
 
         order.confirm(1, NOW)
         shouldFailWith(CommerceError.ALREADY_CONFIRMED) { order.confirm(1, NOW) }
-        order.refund(1, 1).refundAmount shouldBe 25_739
+        order.refund(1, 1, NOW).refundAmount shouldBe 25_739
     }
 
     test("전부 환불한 항목은 구매확정할 수 없다") {
         val order = sampleOrder().apply { pay(102_000, NOW) }
 
-        order.refund(2, 2)
+        order.refund(2, 2, NOW)
         shouldFailWith(CommerceError.ITEM_FULLY_REFUNDED) { order.confirm(2, NOW) }
         order.status shouldBe OrderStatus.PAID // 다른 항목이 남아 있다
     }
@@ -155,7 +158,7 @@ class OrderTest : FunSpec({
             val refunds = buildList {
                 while (left > 0) {
                     val count = random.nextInt(1, left + 1)
-                    add(order.refund(1, count))
+                    add(order.refund(1, count, NOW))
                     left -= count
                 }
             }
