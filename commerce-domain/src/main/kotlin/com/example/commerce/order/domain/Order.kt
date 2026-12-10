@@ -125,6 +125,17 @@ class Order private constructor(
         return ItemConfirmed(orderId = id!!, orderItemId = orderItemId, sellerId = item.sellerId, occurredAt = now)
     }
 
+    /**
+     * 자동확정(PR3 `purchaseAutoConfirmJob`): [paidBefore] 전에 결제했으면 아직 확정하지 않았고 전부 환불하지도 않은 항목을 모두 확정한다.
+     * 조건이 안 맞으면(결제 대기·전부 환불·아직 기간 전) 빈 목록이라, Job이 같은 주문을 다시 만나도 그대로다.
+     * 일부 환불한 항목은 남은 수량이 있어 확정한다(수동 확정과 같은 규칙).
+     */
+    fun confirmPending(paidBefore: LocalDateTime, now: LocalDateTime): List<ItemConfirmed> {
+        val paid = paidAt ?: return emptyList()
+        if (status != OrderStatus.PAID || !paid.isBefore(paidBefore)) return emptyList()
+        return itemList.filter { !it.isConfirmed && !it.isFullyRefunded }.map { confirm(it.id!!, now) }
+    }
+
     private fun item(orderItemId: Long): OrderItem =
         itemList.find { it.id == orderItemId } ?: fail(CommerceError.ORDER_ITEM_NOT_FOUND, "주문 항목이 없다: $orderItemId")
 

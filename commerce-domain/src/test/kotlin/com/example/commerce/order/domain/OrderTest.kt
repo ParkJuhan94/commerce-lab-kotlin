@@ -141,6 +141,22 @@ class OrderTest : FunSpec({
         order.status shouldBe OrderStatus.PAID // 다른 항목이 남아 있다
     }
 
+    test("자동확정은 기준 시각 전에 결제한 주문의 미확정·미전부환불 항목만 확정하고, 다시 불러도 그대로다") {
+        val order = sampleOrder()
+        order.confirmPending(NOW.plusDays(8), NOW.plusDays(8)) shouldBe emptyList() // 결제 전
+
+        order.pay(102_000, NOW)
+        order.confirm(1, NOW) // 이미 수동 확정
+        order.refund(2, 2, NOW) // 전부 환불
+        order.refund(3, 1, NOW) // 일부 환불은 남은 수량이 있어 확정 대상
+
+        order.confirmPending(NOW, NOW.plusDays(7)) shouldBe emptyList() // 기준 시각과 같은 결제는 아직(미만 비교)
+        val confirmed = order.confirmPending(NOW.plusSeconds(1), NOW.plusDays(7))
+        confirmed.map { it.orderItemId } shouldBe listOf(3L)
+        confirmed.single().occurredAt shouldBe NOW.plusDays(7)
+        order.confirmPending(NOW.plusSeconds(1), NOW.plusDays(8)) shouldBe emptyList()
+    }
+
     test("무작위로 나눠 환불해도 합은 결제액·정산 기준금액과 정확히 같다") {
         val random = Random(7)
         repeat(2_000) {

@@ -75,6 +75,18 @@ class OrderService(
     fun confirm(orderId: Long, orderItemId: Long, userId: Long): Order =
         lockOwnedOrder(orderId, userId).also { outbox.append(it.confirm(orderItemId, now())) }
 
+    /**
+     * 자동확정(`purchaseAutoConfirmJob`): 주문 행을 잡고 [paidBefore] 전에 결제한 미확정 항목을 모두 확정한다.
+     * 사용자 확인 없이 시스템이 부르고, 같은 락을 잡아 수동 확정·환불과 겹쳐도 한 번만 확정된다. 확정한 항목 수를 돌려준다
+     */
+    @Transactional
+    fun autoConfirm(orderId: Long, paidBefore: LocalDateTime): Int {
+        val order = orderRepository.findByIdForUpdate(orderId) ?: return 0
+        val confirmed = order.confirmPending(paidBefore, now())
+        confirmed.forEach(outbox::append)
+        return confirmed.size
+    }
+
     private fun lockOwnedOrder(orderId: Long, userId: Long): Order {
         val order = orderRepository.findByIdForUpdate(orderId)
         if (order == null || order.userId != userId) fail(CommerceError.ORDER_NOT_FOUND, "주문이 없다: $orderId")
