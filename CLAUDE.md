@@ -1,11 +1,14 @@
-# coupon-issue-kotlin
+# commerce-lab-kotlin
 
-진행 상황·실측 결과·설계 결정의 원본은 Obsidian vault `~/vault/3. projects/coupon-issue-kotlin/`(입구 `⭐️ 쿠폰 발급 실습 목차.md`, 주제별 문서 6개)다. 여기에는 다시 쓰지 않는다.
+2026-12-10 `coupon-issue-kotlin`에서 이름을 바꾸고 커머스 실습 레포로 넓혔다(GitHub 옛 URL은 리다이렉트). 같은 날 로컬 폴더·vault 폴더·vault 목차 이름도 바꿨다. 정산 설계 원본은 vault `2. study/1. 채용 대비 학습/⭐️ 학습계획.md`의 "2. ★★ 정산(DDD)" 절이다.
+
+진행 상황·실측 결과·설계 결정의 원본은 Obsidian vault `~/vault/3. projects/commerce-lab-kotlin/`(입구 `⭐️ 커머스 실습 목차.md`, 주제별 문서 7개)다. 여기에는 다시 쓰지 않는다.
 
 - `README.md`는 이력서·포트폴리오용 요약(요구사항·방식별 비교표·핵심 발견·API·실행)만 둔다(2026-12-08 436줄 → 94줄). 새 측정은 vault 주제 문서에 먼저 쓰고, README에는 비교표나 핵심 발견의 결론이 바뀔 때만 반영한다
 - 아래 옛 작업 기록의 `README "절 이름"` 포인터는 같은 이름의 절을 vault 주제 문서로 옮겼다는 뜻이다(목차의 "한눈에 보기"에서 찾는다)
 
 - 빌드·테스트: `JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew test` (Docker 필요, Testcontainers MySQL 8.4). 측정 재실행은 `--rerun-tasks`
+- 모듈: `commerce-domain`(엔티티·규칙) · `commerce-api`(주문 앱, MySQL만) · `labs/coupon-issue`(발급 비교 앱, Redis·Exposed는 여기만). 패키지는 `com.example.commerce.*`
 - 새 발급 방식 = `IssueStrategy` 항목 + `CouponIssuer` 구현체(`@Service`) 추가 → `CouponIssueConsistencyTest`가 자동으로 돈다
 
 ## 작업 기록
@@ -154,3 +157,16 @@
 **다음 작업**
 - PR 머지(사용자 판단)
 - 미확인: B 락 대기 요청이 다운 때 3.6초 걸리는 이유, 우회 중 DB 부하(규모 키워서), 서킷 half-open → closed 과정
+
+### 2026-12-10 - 커머스 레포로 전환·정산 PR1(주문·쿠폰 안분·부분 환불)
+**변경 사항**
+- 레포 이름 `commerce-lab-kotlin`, Gradle 실행 단위 멀티모듈로 나누고 쿠폰 코드를 `com.example.commerce.coupon`으로 옮김(로직 변경 없음, labs 53개 그대로 통과)
+- 판매자·카테고리·상품, 쿠폰 할인 조건(정액·정률 상한)·부담 주체, 주문 애그리거트, 주문·모의 결제·부분 환불·구매확정 API (근거·수치는 vault `7. 주문과 쿠폰 할인 안분 (정산 PR1) ★★★.md`)
+- 레포·로컬 폴더·vault 폴더·목차 이름을 `commerce-lab-kotlin`·`⭐️ 커머스 실습 목차`로 바꿈. 아래 옛 작업 기록의 `coupon-issue-kotlin` 경로는 그때 이름이다
+
+**결정 사항**
+- 모듈은 실행 단위(사용자 선택), 상품은 최소 엔티티, 환불은 수량 단위 누적 비례, 장바구니 쿠폰은 플랫폼만 부담, 쿠폰은 발급분만 쓰고 주문 전체 환불 시 복원, 확정 뒤 환불 허용, 주문 행 비관적 락(전부 사용자 선택)
+- 남은 원이 가장 큰 항목 금액을 넘으면 다음으로 큰 항목에 넘긴다(1원 항목 셋에 2원 할인 같은 경우)
+
+**다음 작업**
+- PR 머지(사용자 판단) → PR2 아웃박스·폴링 릴레이·정산 원장

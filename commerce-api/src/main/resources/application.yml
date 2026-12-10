@@ -1,0 +1,5 @@
+spring:
+  application:
+    name: commerce-api
+  jpa:
+    open-in-view: false
