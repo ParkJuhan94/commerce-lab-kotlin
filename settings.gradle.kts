@@ -4,5 +4,6 @@ rootProject.name = "commerce-lab-kotlin"
 include("commerce-domain")
 include("commerce-application")
 include("commerce-api")
+include("commerce-batch")
 include("coupon-issue")
 project(":coupon-issue").projectDir = file("labs/coupon-issue")
