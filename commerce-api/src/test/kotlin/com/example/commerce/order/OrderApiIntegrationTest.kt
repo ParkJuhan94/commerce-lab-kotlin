@@ -20,7 +20,7 @@ import org.springframework.test.web.servlet.post
  * 주문 → 모의 결제 → 부분 환불·구매확정을 API로 태워 금액과 상태 코드를 본다. 금액 규칙의 세부는 OrderTest가 맡는다.
  */
 @ApplyExtension(SpringExtension::class)
-@SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop"])
+@SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop", "commerce.outbox.relay.enabled=false"])
 @AutoConfigureMockMvc
 @Import(MySqlTestcontainersConfig::class)
 class OrderApiIntegrationTest(

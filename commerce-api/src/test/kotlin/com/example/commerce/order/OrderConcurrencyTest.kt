@@ -6,7 +6,9 @@ import com.example.commerce.common.CommerceException
 import com.example.commerce.coupon.domain.CouponIssueRepository
 import com.example.commerce.order.application.OrderService
 import com.example.commerce.order.application.PlaceOrderCommand
+import com.example.commerce.order.domain.OrderEventType
 import com.example.commerce.order.domain.OrderRepository
+import com.example.commerce.outbox.OutboxEventRepository
 import io.kotest.core.extensions.ApplyExtension
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.extensions.spring.SpringExtension
@@ -47,7 +49,7 @@ private fun <T> race(count: Int, action: (Int) -> T): Map<String, Int> {
  * 응답(성공·거절 수)과 저장된 값을 함께 단언한다.
  */
 @ApplyExtension(SpringExtension::class)
-@SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop"])
+@SpringBootTest(properties = ["spring.jpa.hibernate.ddl-auto=create-drop", "commerce.outbox.relay.enabled=false"])
 @Import(MySqlTestcontainersConfig::class)
 class OrderConcurrencyTest(
     @Autowired private val orderService: OrderService,
@@ -55,7 +57,12 @@ class OrderConcurrencyTest(
     @Autowired private val couponIssueRepository: CouponIssueRepository,
     @Autowired private val fixtures: OrderFixtures,
     @Autowired private val transactionTemplate: TransactionTemplate,
+    @Autowired private val outboxEventRepository: OutboxEventRepository,
 ) : FunSpec({
+    /** 이 주문의 아웃박스 행을 종류별로 센다. 성공한 요청 수와 같아야 한다(실패한 요청의 행은 함께 롤백) */
+    fun outboxCounts(orderId: Long): Map<String, Int> =
+        outboxEventRepository.findAll().filter { it.aggregateId == orderId }.groupingBy { it.eventType }.eachCount()
+
     fun paidOrder(userId: Long): Pair<Long, List<Long>> {
         val scene = fixtures.scene()
         val order = orderService.place(
@@ -80,6 +87,7 @@ class OrderConcurrencyTest(
             item.refundedQuantity shouldBe 3
             item.refundedAmount shouldBe item.paidAmount
         }
+        outboxCounts(orderId) shouldBe mapOf(OrderEventType.PAYMENT_COMPLETED.name to 1, OrderEventType.ITEM_REFUNDED.name to 3)
     }
 
     test("같은 항목 구매확정 10건이 동시에 오면 1건만 성공한다") {
@@ -88,6 +96,7 @@ class OrderConcurrencyTest(
         val results = race(10) { orderService.confirm(orderId, itemIds[0], userId = 2) }
 
         results shouldBe mapOf("OK" to 1, CommerceError.ALREADY_CONFIRMED.name to 9)
+        outboxCounts(orderId) shouldBe mapOf(OrderEventType.PAYMENT_COMPLETED.name to 1, OrderEventType.ITEM_CONFIRMED.name to 1)
     }
 
     test("같은 쿠폰으로 주문 10건이 동시에 오면 1건만 만들어진다") {

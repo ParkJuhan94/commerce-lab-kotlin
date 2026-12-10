@@ -2,7 +2,7 @@
 
 2026-12-10 `coupon-issue-kotlin`에서 이름을 바꾸고 커머스 실습 레포로 넓혔다(GitHub 옛 URL은 리다이렉트). 같은 날 로컬 폴더·vault 폴더·vault 목차 이름도 바꿨다. 정산 설계 원본은 vault `2. study/1. 채용 대비 학습/⭐️ 학습계획.md`의 "2. ★★ 정산(DDD)" 절이다.
 
-진행 상황·실측 결과·설계 결정의 원본은 Obsidian vault `~/vault/3. projects/commerce-lab-kotlin/`(입구 `⭐️ 커머스 실습 목차.md`, 주제별 문서 7개)다. 여기에는 다시 쓰지 않는다.
+진행 상황·실측 결과·설계 결정의 원본은 Obsidian vault `~/vault/3. projects/commerce-lab-kotlin/`(입구 `⭐️ 커머스 실습 목차.md`, 주제별 문서 8개)다. 여기에는 다시 쓰지 않는다.
 
 - `README.md`는 이력서·포트폴리오용 요약(요구사항·방식별 비교표·핵심 발견·API·실행)만 둔다(2026-12-08 436줄 → 94줄). 새 측정은 vault 주제 문서에 먼저 쓰고, README에는 비교표나 핵심 발견의 결론이 바뀔 때만 반영한다
 - 아래 옛 작업 기록의 `README "절 이름"` 포인터는 같은 이름의 절을 vault 주제 문서로 옮겼다는 뜻이다(목차의 "한눈에 보기"에서 찾는다)
@@ -170,3 +170,16 @@
 
 **다음 작업**
 - PR 머지(사용자 판단) → PR2 아웃박스·폴링 릴레이·정산 원장
+
+### 2026-12-10 - 정산 PR2(아웃박스·폴링 릴레이·정산 원장)
+**변경 사항**
+- `Order`의 pay·refund·confirm이 이벤트를 돌려주고 `OrderService`가 같은 트랜잭션에서 `outbox_event`에 남김, `OutboxRelay`가 `settlement_ledger_entry`로 옮겨 씀 (근거·수치는 vault `8. 아웃박스와 정산 원장 (정산 PR2) ★★★.md`)
+
+**결정 사항**
+- 구매확정은 원장 `settleable_date` 칸을 한 번 채우는 방식, 확정 전에 전부 환불한 항목은 마지막 환불일에 0원으로 정산 가능, 아웃박스는 서비스가 명시 저장(`MANDATORY`), 릴레이는 `GET_LOCK` + 실패한 행에서 멈춤(전부 사용자 선택)
+- 유니크는 `(event_id, order_item_id)`(결제 이벤트 하나가 항목마다 한 줄), 요율은 릴레이가 원장에 쓸 때 카테고리에서 복사, 환불은 판매 때 요율
+- 테스트는 `commerce.outbox.relay.enabled=false`로 스케줄러를 끄고 `relayOnce()`를 직접 부른다(켜 두면 테스트 종료 때 `create-drop`과 겹쳐 오류 로그)
+
+**다음 작업**
+- PR 머지(사용자 판단) → PR3 `dailySettlementJob`·이월·대사 Step·자동확정 Job
+- 미확인: 릴레이 처리량(행당 트랜잭션), 한 행이 계속 실패할 때 알림, 처리한 아웃박스 행 보관 기간

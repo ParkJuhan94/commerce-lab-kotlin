@@ -7,6 +7,7 @@ import com.example.commerce.order.domain.ItemRefund
 import com.example.commerce.order.domain.Order
 import com.example.commerce.order.domain.OrderRepository
 import com.example.commerce.order.domain.OrderStatus
+import com.example.commerce.outbox.OrderEventOutbox
 import com.example.commerce.product.domain.ProductRepository
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -16,12 +17,14 @@ import java.time.LocalDateTime
 /**
  * 주문 유스케이스. 금액·상태 규칙은 Order가 갖고, 여기서는 읽기·쿠폰 사용 표시·락만 맡는다.
  * 인증이 없는 실습이라 userId를 요청으로 받고, 남의 주문은 없는 주문처럼 404로 답한다.
+ * 결제·환불·구매확정은 Order가 돌려준 이벤트를 같은 트랜잭션에서 아웃박스에 남긴다(정산 원장은 릴레이가 쌓는다).
  */
 @Service
 class OrderService(
     private val orderRepository: OrderRepository,
     private val productRepository: ProductRepository,
     private val couponIssueRepository: CouponIssueRepository,
+    private val outbox: OrderEventOutbox,
     private val clock: Clock,
 ) {
     @Transactional
@@ -56,20 +59,21 @@ class OrderService(
 
     @Transactional
     fun pay(orderId: Long, userId: Long, amount: Long): Order =
-        lockOwnedOrder(orderId, userId).apply { pay(amount, now()) }
+        lockOwnedOrder(orderId, userId).also { outbox.append(it.pay(amount, now())) }
 
     /** 항목을 수량 단위로 환불한다. 이 환불로 주문 전체가 환불되면 주문에 쓴 쿠폰을 돌려준다 */
     @Transactional
     fun refund(orderId: Long, orderItemId: Long, userId: Long, quantity: Int): ItemRefund {
         val order = lockOwnedOrder(orderId, userId)
-        val refund = order.refund(orderItemId, quantity)
+        val refund = order.refund(orderItemId, quantity, now())
+        outbox.append(refund)
         if (order.status == OrderStatus.REFUNDED) couponIssueRepository.releaseUsedBy(orderId)
         return refund
     }
 
     @Transactional
     fun confirm(orderId: Long, orderItemId: Long, userId: Long): Order =
-        lockOwnedOrder(orderId, userId).apply { confirm(orderItemId, now()) }
+        lockOwnedOrder(orderId, userId).also { outbox.append(it.confirm(orderItemId, now())) }
 
     private fun lockOwnedOrder(orderId: Long, userId: Long): Order {
         val order = orderRepository.findByIdForUpdate(orderId)
