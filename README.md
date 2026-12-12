@@ -4,8 +4,8 @@
 
 - 쿠폰 발급 동시성(`labs/coupon-issue`): A0 동기화 없음(대조군) · A1 비관적 락 · A2 조건부 UPDATE(JPA, Exposed DSL) · B Redisson 분산락 · C Redis Lua 원자 연산
 - 주문(`commerce-api`, 진행 중): 여러 판매자 장바구니 주문, 모의 결제, 항목 수량 단위 부분 환불, 구매확정, 쿠폰 할인 부담 주체(플랫폼·판매자)와 장바구니 쿠폰 안분
-- 정산(진행 중): 트랜잭셔널 아웃박스 → 폴링 릴레이 → 정산 원장(요율 복사, 수수료 절사·누적 환급) → 일 정산 Batch(판매자 chunk, 이월, 대사 Step, 재실행 멱등)와 자동확정·모의 지급 Job. 다음 단계는 월별 정산 집계 조회입니다
-- 기술: Kotlin 2.3.21, Spring Boot 4.1.3, Spring Batch 6, JPA·Exposed 1.6.1, MySQL 8.4, Redis 7.4(Redisson 4.8.0, Lua), Kotest 6·MockK, Testcontainers·Toxiproxy
+- 정산(진행 중): 트랜잭셔널 아웃박스 → 폴링 릴레이 → 정산 원장(요율 복사, 수수료 절사·누적 환급) → 일 정산 Batch(판매자 chunk, 이월, 대사 Step, 재실행 멱등)와 자동확정·모의 지급 Job → 관리자 월별 정산 집계 조회(QueryDSL). 다음 단계는 SQL 집계 대조와 대량 실측입니다
+- 기술: Kotlin 2.3.21, Spring Boot 4.1.3, Spring Batch 6, JPA·Exposed 1.6.1, QueryDSL 7.8(OpenFeign 포크, KSP), MySQL 8.4, Redis 7.4(Redisson 4.8.0, Lua), Kotest 6·MockK, Testcontainers·Toxiproxy
 
 ## 모듈
 
@@ -13,7 +13,8 @@
 |---|---|
 | `commerce-domain` | 판매자·카테고리·상품·쿠폰·주문·정산 원장·정산 엔티티와 규칙(JPA) |
 | `commerce-application` | 주문 서비스·아웃박스·릴레이·원장 기록 유스케이스. 아래 두 실행 앱이 함께 씁니다 |
-| `commerce-api` | 주문 API와 아웃박스 릴레이 스케줄 실행 앱. MySQL만 씁니다 |
+| `commerce-query` | 관리자 정산 집계 조회(QueryDSL). 쓰기 유스케이스와 나눈 읽기 전용 모듈이고, Q타입은 `commerce-domain`에서 KSP로 만듭니다 |
+| `commerce-api` | 주문 API, 관리자 정산 조회 API, 아웃박스 릴레이 스케줄 실행 앱. MySQL만 씁니다 |
 | `commerce-batch` | 자동확정·일 정산·모의 지급 Job. Job 하나를 돌리고 종료 코드와 함께 끝납니다(스케줄은 앱 밖 cron) |
 | `labs/coupon-issue` | 선착순 쿠폰 발급 동시성 비교 앱. Redis·Exposed 의존성은 이 모듈에만 둡니다 |
 
@@ -139,6 +140,24 @@
 
 테스트에서 같은 날 Job을 다시 돌려도 정산은 늘지 않았고, 대사가 어긋난 장면은 실패로 끝난 뒤 고치고 restart하면 대사 Step만 다시 돌았습니다. 무작위로 한 달(주문 15건, 정산 46건, 이월 17건)을 돌린 장면에서 원장이 전부 한 번씩 정산됐고 "구매자 순결제 + 플랫폼 부담 할인 = 판매자 지급 + 수수료 − 미회수 이월금"이 맞았습니다.
 
+## 정산 집계 조회
+
+| API | 내용 |
+|---|---|
+| `GET /admin/settlements/sellers/monthly?from=2026-11&to=2026-12` | 판매자×월 정산 합계(판매·환불·수수료·받은 이월·지급·넘길 이월). 조건 `sellerId`·`status`, 판매자 `size`명 단위 키셋 페이지(`cursor` = 응답의 `nextCursor`) |
+| `GET /admin/settlements/categories/monthly?from=2026-12&to=2026-12` | 카테고리×월 원장 합계(판매·환불·수수료). 조건 `sellerId`·`categoryId`. 정산에 묶인 원장만 셉니다 |
+
+월은 정산일 기준이라 두 조회의 판매·환불·수수료 합이 달마다 같고, 테스트가 이 대사를 확인합니다. 기간은 최대 12개월입니다.
+
+판매자 1만 명 × 61일(정산 61만 건)에서 실행 계획을 비교했습니다.
+
+| 판매자×월 키셋 방식 | 첫 페이지 | 깊은 페이지(커서 9,980) |
+|---|---|---|
+| 판매자 단위 2단계: 판매자 id를 유니크 인덱스 `(seller_id, settlement_date)` 순서로 읽다가 LIMIT에서 멈추고, 고른 판매자만 월별 집계 | 4.4~5.5ms | 4.4~4.6ms |
+| 버린 안: `YEAR()`·`MONTH()`로 묶은 한 쿼리에 `seller_id > 커서` | 288~464ms. 61만 행을 다 읽어 임시 테이블로 1만 그룹을 집계한 뒤 21줄만 남깁니다 | 1.0ms(EXPLAIN) |
+
+함수로 묶은 그룹은 인덱스 순서로 끊을 수 없어, 오프셋과 반대로 앞 페이지가 느렸습니다. 원장에는 `settlement_id` 인덱스를 더해 하루치 카테고리 집계가 520ms에서 25ms가 됐습니다.
+
 ## 주문 API
 
 인증이 없는 실습이라 `userId`를 본문으로 받습니다. 규칙 위반은 `{"code": ..., "message": ...}`로 답하고, 남의 주문은 없는 주문처럼 404로 답합니다.
@@ -163,6 +182,9 @@ java -jar commerce-batch/build/libs/commerce-batch-0.0.1-SNAPSHOT.jar --spring.b
 
 # 측정 스펙(A0 데드락 분류, B·C 구간별 시간, C 쓰기 대기·행 락 구간, 러너 비교, Redis 장애, C 재구성 비용). -Pmeasure를 줄 때만 돌고 결과는 build/measure/에 남는다
 ./gradlew :coupon-issue:test -Pmeasure --tests 'com.example.commerce.coupon.measure.*'
+
+# 정산 집계 조회 실행 계획(판매자 1만 × 61일). Kotest 6는 --tests 필터에서 실패해 모듈 전체를 돌린다
+./gradlew :commerce-api:test -Pmeasure -i | grep MEASURE
 ```
 
 - 발급 방식은 `IssueStrategy` 항목과 `CouponIssuer` 구현체(`@Service`)로 하나씩 추가합니다. 정합성 테스트(`CouponIssueConsistencyTest`)는 등록된 구현체 전부에 같은 시나리오를 돌립니다
