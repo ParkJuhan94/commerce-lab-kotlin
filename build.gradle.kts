@@ -10,6 +10,8 @@ plugins {
     kotlin("plugin.jpa") version "2.3.21" apply false
     id("org.springframework.boot") version "4.1.3" apply false
     id("io.spring.dependency-management") version "1.1.7" apply false
+    // QueryDSL Q타입을 KSP로 만든다(kapt 대신, commerce-domain만)
+    id("com.google.devtools.ksp") version "2.3.15" apply false
 }
 
 subprojects {
@@ -29,6 +31,8 @@ subprojects {
     configure<DependencyManagementExtension> {
         imports {
             mavenBom(SpringBootPlugin.BOM_COORDINATES)
+            // Boot BOM은 원본 com.querydsl 5.1.0만 관리한다. Hibernate 7을 지원하는 OpenFeign 포크 버전은 포크 BOM으로 맞춘다
+            mavenBom("io.github.openfeign.querydsl:querydsl-bom:7.8.2")
         }
     }
 

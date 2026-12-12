@@ -33,6 +33,8 @@ import java.time.LocalDateTime
         Index(name = "idx_ledger_order_item", columnList = "order_item_id"),
         // 정산 Job(PR3): 정산 가능일 ≤ D−1이면서 아직 정산 안 된 항목을 판매자별로
         Index(name = "idx_ledger_settleable", columnList = "settleable_date, settlement_id, seller_id"),
+        // 정산 → 묶인 원장(대사 Step, 카테고리별 집계 조회 PR4). 위 인덱스는 settlement_id가 둘째 칸이라 이 조인에 못 쓴다
+        Index(name = "idx_ledger_settlement", columnList = "settlement_id"),
     ],
 )
 class LedgerEntry private constructor(

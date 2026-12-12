@@ -2,13 +2,13 @@
 
 2026-12-10 `coupon-issue-kotlin`에서 이름을 바꾸고 커머스 실습 레포로 넓혔다(GitHub 옛 URL은 리다이렉트). 같은 날 로컬 폴더·vault 폴더·vault 목차 이름도 바꿨다. 정산 설계 원본은 vault `2. study/1. 채용 대비 학습/⭐️ 학습계획.md`의 "2. ★★ 정산(DDD)" 절이다.
 
-진행 상황·실측 결과·설계 결정의 원본은 Obsidian vault `~/vault/3. projects/commerce-lab-kotlin/`(입구 `⭐️ 커머스 실습 목차.md`, 주제별 문서 9개)다. 여기에는 다시 쓰지 않는다.
+진행 상황·실측 결과·설계 결정의 원본은 Obsidian vault `~/vault/3. projects/commerce-lab-kotlin/`(입구 `⭐️ 커머스 실습 목차.md`, 주제별 문서 10개)다. 여기에는 다시 쓰지 않는다.
 
 - `README.md`는 이력서·포트폴리오용 요약(요구사항·방식별 비교표·핵심 발견·API·실행)만 둔다(2026-12-08 436줄 → 94줄). 새 측정은 vault 주제 문서에 먼저 쓰고, README에는 비교표나 핵심 발견의 결론이 바뀔 때만 반영한다
 - 아래 옛 작업 기록의 `README "절 이름"` 포인터는 같은 이름의 절을 vault 주제 문서로 옮겼다는 뜻이다(목차의 "한눈에 보기"에서 찾는다)
 
 - 빌드·테스트: `JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew test` (Docker 필요, Testcontainers MySQL 8.4). 측정 재실행은 `--rerun-tasks`
-- 모듈: `commerce-domain`(엔티티·규칙) · `commerce-application`(주문·아웃박스·릴레이·원장 유스케이스, 테스트 도구는 testFixtures) · `commerce-api`(주문 앱, MySQL만) · `commerce-batch`(자동확정·정산·지급 Job) · `labs/coupon-issue`(발급 비교 앱, Redis·Exposed는 여기만). 패키지는 `com.example.commerce.*`
+- 모듈: `commerce-domain`(엔티티·규칙) · `commerce-application`(주문·아웃박스·릴레이·원장 유스케이스, 테스트 도구는 testFixtures) · `commerce-query`(관리자 정산 조회, QueryDSL. Q타입은 `commerce-domain`에서 KSP) · `commerce-api`(주문·관리자 조회 앱, MySQL만) · `commerce-batch`(자동확정·정산·지급 Job) · `labs/coupon-issue`(발급 비교 앱, Redis·Exposed는 여기만). 패키지는 `com.example.commerce.*`
 - 새 발급 방식 = `IssueStrategy` 항목 + `CouponIssuer` 구현체(`@Service`) 추가 → `CouponIssueConsistencyTest`가 자동으로 돈다
 
 ## 작업 기록
@@ -198,3 +198,17 @@
 **다음 작업**
 - PR 머지(사용자 판단) → PR4 월별·판매자별 정산 집계 조회 API(QueryDSL 호환 스파이크부터)
 - 미확인: 판매자 1만·원장 100만 건 처리 시간(PR5), 날짜를 거꾸로 돌렸을 때(D+1 뒤 D) 이월 순서, 공휴일 음력 날짜 공식 발표와 대조
+
+### 2026-12-12 - 정산 PR4(월별 정산 집계 조회, QueryDSL)
+**변경 사항**
+- 스파이크: QueryDSL OpenFeign 포크 7.8.2 + KSP 2.3.15가 Boot 4.1.3·Hibernate 7에서 동작(Kotlin JDSL로 바꾸지 않음). 포크 BOM을 루트 `dependencyManagement`에, KSP는 `commerce-domain`에만
+- 새 모듈 `commerce-query`: 판매자×월(정산 기준)·카테고리×월(원장 → 정산 → 카테고리) 집계, `commerce-api`에 `/admin/settlements/{sellers,categories}/monthly`. 원장에 `idx_ledger_settlement` (근거·수치는 vault `10. 월별 정산 집계 조회 (정산 PR4) ★★★.md`)
+
+**결정 사항**
+- 엔드포인트 둘, 월은 정산일 기준, 키셋 커서, 새 조회 모듈, 페이지는 판매자 단위 2단계(판매자 id 키셋 → 그 판매자들 GROUP BY)(전부 사용자 선택)
+- 함수 `GROUP BY` 한 쿼리 키셋은 실측에서 첫 페이지 288~464ms(전체 스캔 + 임시 테이블), 2단계는 4~6ms라 2단계 유지
+- QueryDSL 7.x는 `sum()` 대신 `sumLong()` 등. Kotest 6는 `--tests` 필터에서 실패해 모듈 테스트를 통째로 돌린다
+
+**다음 작업**
+- PR 머지(사용자 판단) → PR5 SQL 집계 대조 Job·100만 건 실측·파티셔닝
+- 미확인: 카테고리×월 한 달 집계 비용(원장 100만/일 규모에서 월 요약 테이블 필요 여부), 편중된 분포에서 1단계 실행 계획
