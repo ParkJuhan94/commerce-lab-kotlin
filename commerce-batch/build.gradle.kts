@@ -20,3 +20,13 @@ dependencies {
     testImplementation("io.kotest:kotest-extensions-spring:6.0.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
+
+// 정산 규모 측정 스펙(-Pmeasure일 때만)의 조건: -Pchunk=500 -Pdist=uniform,skewed -Pcases=chunk,sql,ID_RANGE:4
+// -Pmarking=ENTITY|BULK -Pjdbcbatch=0(Hibernate JDBC 배치 끄기, 기본 1000) -Pbufferpool=1G
+tasks.withType<Test> {
+    // 편중 분포에서 chunk(판매자 100명) 하나가 원장 엔티티 50만 개를 쥐어 기본 힙(512MB)에서 OOM이 났다. 측정 때만 키운다(-Pheap, 기본 3g)
+    if (providers.gradleProperty("measure").isPresent) maxHeapSize = providers.gradleProperty("heap").getOrElse("3g")
+    listOf("chunk", "dist", "cases", "marking", "jdbcbatch", "bufferpool").forEach { key ->
+        providers.gradleProperty(key).orNull?.let { systemProperty("settlement.measure.$key", it) }
+    }
+}
