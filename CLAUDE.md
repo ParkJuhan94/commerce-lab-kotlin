@@ -212,3 +212,17 @@
 **다음 작업**
 - PR 머지(사용자 판단) → PR5 SQL 집계 대조 Job·100만 건 실측·파티셔닝
 - 미확인: 카테고리×월 한 달 집계 비용(원장 100만/일 규모에서 월 요약 테이블 필요 여부), 편중된 분포에서 1단계 실행 계획
+
+### 2026-12-15 - 정산 PR5 진행 중(SQL 대조 Job·파티셔닝·원장 100만 건 실측)
+**변경 사항**
+- `dailySettlementSqlJob`(이월까지 SQL 네 문장)·`dailySettlementPartitionedJob`(`ID_RANGE`·`LEDGER_COUNT`) 추가, 결과는 chunk Job과 행 단위로 같음
+- 원장 인덱스 둘을 `idx_ledger_settlement_seller` 하나로 대체, 정산 Writer에 JDBC 배치 1000. 측정 스펙 `SettlementScaleMeasurement` (근거·수치는 vault `11. 일 정산 100만 건 실측과 SQL 대조·파티셔닝 (정산 PR5) ★★★.md`)
+
+**결정 사항**
+- SQL Job은 규칙 전부 SQL, 인덱스는 추가가 아니라 대체, Writer는 JDBC 배치 기본 + `commerce.batch.ledger-marking`(`ENTITY`·`BULK`) 설정 유지(전부 사용자 선택)
+- chunk를 판매자 수로만 끊어 큰 판매자가 몰리면 메모리 상한이 없다(편중 시드에서 OOM). 운영 코드는 두고 측정 힙만 키움(사용자 선택)
+
+**다음 작업**
+- 한 달 3,100만 줄로 카테고리×월 조회를 재고 월 요약 테이블 필요 여부 판단(사용자 선택: 줄인 규모로 외삽하지 않음)
+- 미확인: chunk가 클수록 느린 원인(100 → 1000에서 111.5 → 483.9초), 카테고리 하루 조회 24.8 → 49.2ms가 편차인지
+- README의 정산 절은 PR5가 끝날 때 반영
