@@ -71,7 +71,7 @@ class DailySettlementJobConfig(
             .dataSource(dataSource)
             .selectClause("distinct seller_id")
             .fromClause("settlement_ledger_entry")
-            // 인덱스 idx_ledger_settleable(settleable_date, settlement_id, seller_id)
+            // 인덱스 idx_ledger_settlement_seller(settlement_id, seller_id, settleable_date): 미정산 원장을 판매자 순서로 읽다 멈춘다(정렬·임시 테이블 없음)
             .whereClause("settleable_date <= :cutoff and settlement_id is null")
             .parameterValues(mapOf("cutoff" to settlementDate.minusDays(1)))
             .sortKeys(mapOf("seller_id" to Order.ASCENDING))

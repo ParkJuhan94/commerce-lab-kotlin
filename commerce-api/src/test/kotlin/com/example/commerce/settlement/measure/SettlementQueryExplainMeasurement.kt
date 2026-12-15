@@ -156,8 +156,8 @@ class SettlementQueryExplainMeasurement(
         median("카테고리×월 12월") { queries.findCategoryMonthly(CategoryMonthlyCondition(dec)) }
     }
 
-    // 마지막에 돈다(인덱스를 지운다). 시드가 두 달뿐이라 12월이 절반 → 좁은 기간(하루 = 1/61)에서 idx_ledger_settlement를 쓰는지 본다
-    test("카테고리 조회와 idx_ledger_settlement: 기간 폭 × 인덱스 있음/없음") {
+    // 마지막에 돈다(인덱스를 지운다). 시드가 두 달뿐이라 12월이 절반 → 좁은 기간(하루 = 1/61)에서 원장의 settlement_id 인덱스를 쓰는지 본다(PR5에서 idx_ledger_settlement → idx_ledger_settlement_seller의 앞 칸)
+    test("카테고리 조회와 원장 settlement_id 인덱스: 기간 폭 × 인덱스 있음/없음") {
         fun category(range: String) =
             """
             select c.id, c.name, year(s.settlement_date), month(s.settlement_date), count(l.id), sum(l.amount), sum(l.commission_amount)
@@ -177,7 +177,7 @@ class SettlementQueryExplainMeasurement(
         }
         explain("카테고리 하루, 인덱스 있음", category(oneDay))
         timed("카테고리 하루, 인덱스 있음", category(oneDay))
-        jdbc.execute("alter table settlement_ledger_entry drop index idx_ledger_settlement")
+        jdbc.execute("alter table settlement_ledger_entry drop index idx_ledger_settlement_seller")
         explain("카테고리 하루, 인덱스 없음", category(oneDay))
         timed("카테고리 하루, 인덱스 없음", category(oneDay))
         explain("카테고리 12월, 인덱스 없음", category("s.settlement_date between '2026-12-01' and '2026-12-31'"))
