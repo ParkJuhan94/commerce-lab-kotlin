@@ -177,6 +177,14 @@ class SettlementQueryExplainMeasurement(
         }
         explain("카테고리 하루, 인덱스 있음", category(oneDay))
         timed("카테고리 하루, 인덱스 있음", category(oneDay))
+        // PR4의 좁은 인덱스 (settlement_id)와 같은 데이터에서 번갈아 잰다: 하루 조회가 24.8 → 49.2ms로 나온 것이 인덱스 폭 때문인지
+        jdbc.execute("create index idx_tmp_ledger_settlement on settlement_ledger_entry (settlement_id)")
+        fun pinned(index: String) = category(oneDay).replaceFirst("select", "select /*+ JOIN_ORDER(s, l) INDEX(l $index) */")
+        repeat(4) { round ->
+            timed("카테고리 하루, 좁은 인덱스 ${round + 1}회차", pinned("idx_tmp_ledger_settlement"))
+            timed("카테고리 하루, 넓은 인덱스 ${round + 1}회차", pinned("idx_ledger_settlement_seller"))
+        }
+        jdbc.execute("alter table settlement_ledger_entry drop index idx_tmp_ledger_settlement")
         jdbc.execute("alter table settlement_ledger_entry drop index idx_ledger_settlement_seller")
         explain("카테고리 하루, 인덱스 없음", category(oneDay))
         timed("카테고리 하루, 인덱스 없음", category(oneDay))

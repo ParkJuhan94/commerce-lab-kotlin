@@ -22,3 +22,12 @@ dependencies {
     testImplementation("io.kotest:kotest-extensions-spring:6.0.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
+
+// 한 달 원장 3,100만 줄 측정(CategoryMonthScaleMeasurement)은 -Pmonthscale(전체) 또는 -Pmonthscale=seller(판매자 한 명 조회만)일 때 그 스펙만 돈다
+// (디스크 약 12GB, 다른 스펙의 MySQL 컨테이너와 메모리를 나누지 않게)
+tasks.withType<Test> {
+    providers.gradleProperty("monthscale").orNull?.let {
+        systemProperty("settlement.measure.monthscale", it.ifEmpty { "all" })
+        include("**/CategoryMonthScaleMeasurement*")
+    }
+}
