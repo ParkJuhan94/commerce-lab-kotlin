@@ -154,6 +154,11 @@ class SettlementQueryIntegrationTest(
         queries.findCategoryMonthly(CategoryMonthlyCondition(dec, sellerId = b, categoryId = fashion)) shouldBe listOf(
             CategoryMonthlySettlement(fashion, "패션", YearMonth.of(2026, 12), 2, 50_000, -40_000, 1_300),
         )
+        // 판매자만: 다른 판매자의 원장과 A의 정산 전 7,000이 빠진다
+        queries.findCategoryMonthly(CategoryMonthlyCondition(dec, sellerId = a)) shouldBe listOf(
+            CategoryMonthlySettlement(food, "식품", YearMonth.of(2026, 12), 1, 20_000, 0, 2_000),
+            CategoryMonthlySettlement(fashion, "패션", YearMonth.of(2026, 12), 1, 30_000, 0, 3_900),
+        )
     }
 
     test("두 조회의 판매·환불·수수료 합이 달마다 같다") {

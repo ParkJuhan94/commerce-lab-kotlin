@@ -3,6 +3,7 @@ package com.example.commerce.batch
 import com.example.commerce.MutableClock
 import com.example.commerce.MutableClockConfig
 import com.example.commerce.MySqlTestcontainersConfig
+import com.example.commerce.batch.settlement.SellerPartitionMethod
 import com.example.commerce.order.application.OrderService
 import com.example.commerce.order.domain.Order
 import com.example.commerce.order.domain.OrderEventType
@@ -25,6 +26,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestPropertySource
 import java.time.LocalDate
 import java.time.LocalDateTime
 import kotlin.random.Random
@@ -50,7 +52,7 @@ private fun JobExecution.step(name: String): StepExecution = stepExecutions.sing
     ],
 )
 @Import(MySqlTestcontainersConfig::class, MutableClockConfig::class)
-class SettlementBatchIntegrationTest(
+open class SettlementBatchIntegrationTest(
     @Autowired private val scenario: BatchScenario,
     @Autowired private val orderService: OrderService,
     @Autowired private val settlementRepository: SettlementRepository,
@@ -262,7 +264,11 @@ class SettlementBatchIntegrationTest(
         ledgerEntryRepository.findAll().filter { it.settlementId == null }.shouldBeEmpty()
     }
 
-    test("무작위로 한 달을 돌려도 원장은 전부 한 번씩 정산되고, 돈 항등식이 맞는다") {
+    /**
+     * 시드 7로 한 달(주문·환불·확정·자동확정·릴레이·정산·지급)을 돌리고 돈 항등식을 확인한 뒤, 정산·이월·원장 묶임을 id 없이 돌려준다.
+     * 정산 Job만 [settle]로 바꿔 끼워 같은 장면을 방식별로 돌린다(TRUNCATE로 id가 처음부터 다시 매겨져 주문이 똑같이 만들어진다).
+     */
+    fun randomMonth(settle: (LocalDate) -> JobExecution): List<List<Map<String, Any?>>> {
         val random = Random(7)
         val scenes = List(3) { scenario.scene() }
         data class Item(val orderId: Long, val itemId: Long, val userId: Long, var left: Int)
@@ -276,7 +282,7 @@ class SettlementBatchIntegrationTest(
             clock.set(night(d))
             scenario.autoConfirm(date(d)).status shouldBe BatchStatus.COMPLETED
             scenario.relayAll()
-            scenario.settle(date(d)).status shouldBe BatchStatus.COMPLETED
+            settle(date(d)).status shouldBe BatchStatus.COMPLETED
             scenario.payout(date(d)).status shouldBe BatchStatus.COMPLETED
             carryOverSeen = maxOf(carryOverSeen, carryOverRepository.findAll().count { it.consumedSettlementId == null })
 
@@ -320,5 +326,89 @@ class SettlementBatchIntegrationTest(
         // Σ구매자 순결제 + Σ플랫폼 부담 할인 = Σ판매자 지급 + Σ수수료 − 미회수 이월금
         (buyerNet + platformDiscountNet) shouldBe (payout + commission - unrecovered)
         settlements.sumOf { it.ledgerSellerAmount } shouldBe ledgerEntryRepository.findAll().sumOf { it.sellerAmount }
+
+        return listOf(
+            jdbcTemplate.queryForList(
+                """
+                select seller_id, settlement_date, sale_amount, refund_amount, commission_amount, entry_count,
+                       carry_over_in, payout_amount, carry_over_out, payout_date, status
+                from settlement order by seller_id, settlement_date
+                """.trimIndent(),
+            ),
+            jdbcTemplate.queryForList(
+                """
+                select c.seller_id, o.settlement_date origin_date, c.amount, k.settlement_date consumed_date
+                from seller_carry_over c join settlement o on o.id = c.origin_settlement_id
+                left join settlement k on k.id = c.consumed_settlement_id
+                order by c.seller_id, o.settlement_date
+                """.trimIndent(),
+            ),
+            jdbcTemplate.queryForList(
+                "select e.id, e.seller_id, s.settlement_date from settlement_ledger_entry e join settlement s on s.id = e.settlement_id order by e.id",
+            ),
+        )
+    }
+
+    test("무작위로 한 달을 돌려도 원장은 전부 한 번씩 정산되고, 돈 항등식이 맞는다") {
+        randomMonth { scenario.settle(it) }
+    }
+
+    test("같은 한 달을 SQL 집계 Job·파티션 Job으로 돌려도 정산·이월·원장 묶임이 chunk Job과 행 단위로 같다") {
+        val chunk = randomMonth { scenario.settle(it) }
+        chunk[0].size shouldBeGreaterThan 0
+        chunk[1].size shouldBeGreaterThan 0 // 이월이 생기고 소멸하는 장면이다
+
+        scenario.cleanDatabase()
+        randomMonth { scenario.settleSql(it) } shouldBe chunk
+        for ((gridSize, method) in listOf(2 to SellerPartitionMethod.ID_RANGE, 3 to SellerPartitionMethod.LEDGER_COUNT)) {
+            scenario.cleanDatabase()
+            randomMonth { scenario.settlePartitioned(it, gridSize, method) } shouldBe chunk
+        }
+    }
+
+    test("SQL 집계 Job·파티션 Job도 다시 돌리면 정산이 늘지 않고, chunk Job과 섞어 돌려도 판매자마다 정산은 하나다") {
+        val (_, scene) = paidOn1ConfirmedOn2()
+        // 릴레이가 밀린 주문: B 항목 확정(12/2)이 12/3 정산 뒤에야 원장에 쌓인다
+        clock.set(day(1))
+        val late = scenario.placeAndPay(scene)
+        clock.set(day(2))
+        orderService.confirm(late.id!!, late.itemIds()[2], late.userId)
+
+        val first = scenario.settleSql(date(3))
+        first.status shouldBe BatchStatus.COMPLETED
+        first.step("sqlDailySettlementStep").executionContext.getInt("settlementCount") shouldBe 2
+        settlementOf(scene.sellerA, 3).payoutAmount shouldBe 43_110
+        settlementOf(scene.sellerB, 3).payoutAmount shouldBe 54_000
+        scenario.settleSql(date(3)).step("sqlDailySettlementStep").executionContext.getInt("settlementCount") shouldBe 0
+
+        // 밀린 원장(정산 가능일 12/2)이 쌓여도 12/3 B는 이미 정산돼 어느 방식으로 다시 돌려도 건너뛴다
+        scenario.relayAll()
+        scenario.settleSql(date(3)).status shouldBe BatchStatus.COMPLETED
+        scenario.settlePartitioned(date(3), 2, SellerPartitionMethod.LEDGER_COUNT).status shouldBe BatchStatus.COMPLETED
+        scenario.settle(date(3)).step("dailySettlementStep").filterCount shouldBe 1
+        settlementRepository.count() shouldBe 2
+
+        // 12/4는 파티션 Job이 잡는다
+        scenario.settlePartitioned(date(4), 4, SellerPartitionMethod.ID_RANGE).status shouldBe BatchStatus.COMPLETED
+        settlementOf(scene.sellerB, 4).payoutAmount shouldBe 54_000
+        scenario.settleSql(date(4)).step("sqlDailySettlementStep").executionContext.getInt("settlementCount") shouldBe 0
+        settlementRepository.count() shouldBe 3
+        // 밀린 주문의 A 항목 둘은 확정 전이라 아직 정산 대상이 아니다
+        ledgerEntryRepository.findAll().filter { it.settlementId == null && it.settleableDate != null }.shouldBeEmpty()
     }
 })
+
+/** 원장 표시를 BULK(판매자마다 id IN 한 문장)로 바꿔 같은 장면을 모두 다시 돈다. 기본값 ENTITY와 결과가 같아야 한다 */
+@ApplyExtension(SpringExtension::class) // Kotest 확장은 상속되지 않는다
+@TestPropertySource(properties = ["commerce.batch.ledger-marking=BULK"])
+@Import(MySqlTestcontainersConfig::class, MutableClockConfig::class)
+class SettlementBatchBulkMarkingTest(
+    @Autowired scenario: BatchScenario,
+    @Autowired orderService: OrderService,
+    @Autowired settlementRepository: SettlementRepository,
+    @Autowired carryOverRepository: SellerCarryOverRepository,
+    @Autowired ledgerEntryRepository: LedgerEntryRepository,
+    @Autowired failingService: FailOnceDailySettlementService,
+    @Autowired clock: MutableClock,
+    @Autowired jdbcTemplate: JdbcTemplate,
+) : SettlementBatchIntegrationTest(scenario, orderService, settlementRepository, carryOverRepository, ledgerEntryRepository, failingService, clock, jdbcTemplate)

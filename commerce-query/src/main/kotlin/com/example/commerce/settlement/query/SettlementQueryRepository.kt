@@ -85,6 +85,9 @@ class SettlementQueryRepository(private val query: JPAQueryFactory) {
     /**
      * 카테고리×월 집계. 원장 → 묶인 정산(정산일로 기간) → 카테고리를 조인한다. 아직 정산에 묶이지 않은 원장은 빠진다.
      * 판매·환불은 원장 종류로 나눈다(판매 +, 환불 −).
+     *
+     * 판매자 조건은 정산과 원장 양쪽에 건다. 원장에만 걸면 정산을 `(seller_id, settlement_date)`로 좁히지 못해 원장을 전부 읽는다
+     * (3,100만 줄에서 판매자 한 명에 47초). 정산은 자기 판매자의 원장만 묶으므로 결과는 같다.
      */
     fun findCategoryMonthly(condition: CategoryMonthlyCondition): List<CategoryMonthlySettlement> {
         val year = s.settlementDate.year()
@@ -102,7 +105,7 @@ class SettlementQueryRepository(private val query: JPAQueryFactory) {
             .join(category).on(category.id.eq(ledger.categoryId))
             .where(
                 s.settlementDate.between(condition.period.firstDay, condition.period.lastDay),
-                condition.sellerId?.let { ledger.sellerId.eq(it) },
+                condition.sellerId?.let { s.sellerId.eq(it).and(ledger.sellerId.eq(it)) },
                 condition.categoryId?.let { ledger.categoryId.eq(it) },
             )
             .groupBy(category.id, category.name, year, month)

@@ -31,10 +31,11 @@ import java.time.LocalDateTime
     uniqueConstraints = [UniqueConstraint(name = "uk_ledger_event_item", columnNames = ["event_id", "order_item_id"])],
     indexes = [
         Index(name = "idx_ledger_order_item", columnList = "order_item_id"),
-        // 정산 Job(PR3): 정산 가능일 ≤ D−1이면서 아직 정산 안 된 항목을 판매자별로
-        Index(name = "idx_ledger_settleable", columnList = "settleable_date, settlement_id, seller_id"),
-        // 정산 → 묶인 원장(대사 Step, 카테고리별 집계 조회 PR4). 위 인덱스는 settlement_id가 둘째 칸이라 이 조인에 못 쓴다
-        Index(name = "idx_ledger_settlement", columnList = "settlement_id"),
+        // 하나로 두 길을 맡는다(PR5에서 PR3 (settleable_date, settlement_id, seller_id)·PR4 (settlement_id)를 대체)
+        // - 정산 Job: 아직 정산 안 된(settlement_id IS NULL) 원장을 판매자 순서로(Reader), 판매자 한 명 몫을(Processor). 정산된 이력은 통째로 건너뛴다.
+        //   옛 인덱스는 첫 칸이 범위 조건(정산 가능일 ≤ D−1)이라 뒤 칸으로 좁히지 못해, 원장 100만 줄에서 판매자 한 명을 찾는 데 855ms(지금 0.17ms)
+        // - 정산 → 묶인 원장(대사 Step, 카테고리별 집계 조회 PR4): 앞 칸 settlement_id
+        Index(name = "idx_ledger_settlement_seller", columnList = "settlement_id, seller_id, settleable_date"),
     ],
 )
 class LedgerEntry private constructor(

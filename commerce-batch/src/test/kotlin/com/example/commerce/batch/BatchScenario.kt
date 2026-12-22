@@ -2,7 +2,11 @@ package com.example.commerce.batch
 
 import com.example.commerce.batch.order.PurchaseAutoConfirmJobConfig
 import com.example.commerce.batch.settlement.DailySettlementJobConfig
+import com.example.commerce.batch.settlement.DailySettlementPartitionedJobConfig
+import com.example.commerce.batch.settlement.DailySettlementSqlJobConfig
 import com.example.commerce.batch.settlement.DailySettlementService
+import com.example.commerce.batch.settlement.LedgerMarking
+import com.example.commerce.batch.settlement.SellerPartitionMethod
 import com.example.commerce.batch.settlement.SellerSettlement
 import com.example.commerce.batch.settlement.SettlementPayoutJobConfig
 import com.example.commerce.order.OrderFixtures
@@ -38,6 +42,8 @@ class BatchScenario(
     private val jobOperator: JobOperator,
     @Qualifier(PurchaseAutoConfirmJobConfig.JOB_NAME) private val autoConfirmJob: Job,
     @Qualifier(DailySettlementJobConfig.JOB_NAME) private val settlementJob: Job,
+    @Qualifier(DailySettlementSqlJobConfig.JOB_NAME) private val settlementSqlJob: Job,
+    @Qualifier(DailySettlementPartitionedJobConfig.JOB_NAME) private val settlementPartitionedJob: Job,
     @Qualifier(SettlementPayoutJobConfig.JOB_NAME) private val payoutJob: Job,
     private val orderService: OrderService,
     private val fixtures: OrderFixtures,
@@ -51,6 +57,20 @@ class BatchScenario(
 
     fun settle(date: LocalDate, run: Long = runId.incrementAndGet()): JobExecution =
         launch(settlementJob, DailySettlementJobConfig.PARAM_SETTLEMENT_DATE, date, run)
+
+    /** 대조용 SQL 집계 Job */
+    fun settleSql(date: LocalDate): JobExecution = launch(settlementSqlJob, DailySettlementJobConfig.PARAM_SETTLEMENT_DATE, date)
+
+    fun settlePartitioned(date: LocalDate, gridSize: Int, method: SellerPartitionMethod): JobExecution =
+        jobOperator.start(
+            settlementPartitionedJob,
+            JobParametersBuilder()
+                .addLocalDate(DailySettlementJobConfig.PARAM_SETTLEMENT_DATE, date)
+                .addLong(DailySettlementPartitionedJobConfig.PARAM_GRID_SIZE, gridSize.toLong())
+                .addString(DailySettlementPartitionedJobConfig.PARAM_PARTITIONER, method.name)
+                .addLong("run", runId.incrementAndGet())
+                .toJobParameters(),
+        )
 
     fun payout(date: LocalDate): JobExecution = launch(payoutJob, SettlementPayoutJobConfig.PARAM_PAYOUT_DATE, date)
 
@@ -110,7 +130,8 @@ class FailOnceDailySettlementService(
     carryOverRepository: SellerCarryOverRepository,
     clock: Clock,
     @Value("\${commerce.settlement.payout-business-days:2}") payoutBusinessDays: Int,
-) : DailySettlementService(ledgerEntryRepository, settlementRepository, carryOverRepository, clock, payoutBusinessDays) {
+    @Value("\${commerce.batch.ledger-marking:ENTITY}") ledgerMarking: LedgerMarking,
+) : DailySettlementService(ledgerEntryRepository, settlementRepository, carryOverRepository, clock, payoutBusinessDays, ledgerMarking) {
     val failOnce: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     override fun calculate(sellerId: Long, settlementDate: LocalDate): SellerSettlement? {
